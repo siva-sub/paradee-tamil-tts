@@ -723,6 +723,317 @@ def maya_poc() -> dict:
     return J(results)
 
 
+
+
+# ---------------------------------------------------------------- Maya 2 voices (rows 2-3)
+@app.function(image=maya_image, volumes={"/data": data_vol}, env=ENV, gpu="L4", timeout=43200, memory=32768)
+def maya_gen(voice: str = "Kayal", limit: int = 4000, max_seats: int = 8) -> dict:
+    """Generate a Maya 2 Tamil corpus (wav + manifest) on the volume.
+    Concurrent requests via ThreadPoolExecutor use the engine's continuous
+    batching; exact waveform reproducibility is unnecessary because the wav
+    and its manifest row are stored. Peak-normalised to avoid clipping."""
+    import json as _json
+    import sys as _sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    repo = DATA / "maya2-native"
+    if not (repo / "maya3").exists():
+        run_cmd(["git", "clone", "--depth", "1", "https://github.com/MayaResearch/maya2-native", str(repo)])
+    run_cmd([_sys.executable, "-m", "pip", "install", "-q", "--no-deps", "-e", str(repo)])
+    _sys.path.insert(0, str(repo))
+    import numpy as _np
+    import soundfile as _sf
+    from maya3 import Maya3TTS
+    from maya3.text import normalise_text
+
+    out = DATA / f"maya_{voice.lower()}"
+    wav_dir = out / "wav"; wav_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = out / "manifest.jsonl"
+    done: dict = {}
+    if manifest_path.exists():
+        for line in manifest_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = _json.loads(line); done[r["id"]] = r
+    rows = [ _json.loads(l) for l in (DATA / "prompts" / "train.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()][:limit]
+    seed_base = 0 if voice.lower() == "kayal" else 500000
+    tts = Maya3TTS.from_pretrained("maya-research/maya2-native", max_seats=max_seats)
+    total_secs = sum(r.get("seconds", 0) for r in done.values())
+
+    def one(item):
+        i, row = item
+        if row["id"] in done:
+            return None
+        wav, info = tts.generate(row["text"], lang="ta", voice=voice, normalize=True,
+                                 seed=seed_base + i, return_info=True)
+        wav = _np.asarray(wav, dtype=_np.float32)
+        reason = str(info.get("reason") or "ok").lower() if isinstance(info, dict) else "ok"
+        if any(b in reason for b in ("loop", "truncat", "max_frames", "length")) or len(wav) < 12000:
+            return ("reject", row["id"], reason)
+        peak = float(_np.max(_np.abs(wav))) if len(wav) else 0.0
+        clipped = False
+        if peak > 0.99:
+            wav = wav * (0.95 / peak); clipped = True
+        f = wav_dir / f"{row['id']}.wav"
+        _sf.write(str(f), wav, 24000, subtype="PCM_16")
+        rec = {"id": row["id"], "text": row["text"], "spoken": normalise_text(row["text"], "ta"),
+               "voice": voice, "seed": seed_base + i, "seconds": round(len(wav)/24000, 3),
+               "reason": reason, "clipped_scaled": clipped, "wav": str(f)}
+        return ("ok", rec)
+
+    try:
+        todo = [(i, r) for i, r in enumerate(rows) if r["id"] not in done]
+        print(f"maya_gen {voice}: {len(todo)} to generate ({len(done)} done)", flush=True)
+        with manifest_path.open("a", encoding="utf-8") as mf, ThreadPoolExecutor(max_workers=max_seats) as ex:
+            for j, res in enumerate(ex.map(one, todo)):
+                if res is None:
+                    continue
+                if res[0] == "reject":
+                    print(f"REJECT {res[1]}: {res[2]}", flush=True); continue
+                rec = res[1]
+                mf.write(_json.dumps(rec, ensure_ascii=False) + "\n"); mf.flush()
+                done[rec["id"]] = rec; total_secs += rec["seconds"]
+                if (j + 1) % 100 == 0:
+                    print(f"{voice} {j+1}/{len(todo)}  {total_secs/3600:.2f} h audio", flush=True)
+    finally:
+        tts.close()
+    commit_vol()
+    return J({"voice": voice, "clips": len(done), "hours": round(total_secs/3600, 2),
+              "dir": str(out), "max_seats": max_seats})
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=14400, memory=32768)
+def maya_to_shards(voice: str = "Kayal") -> dict:
+    """Pseudo-intermediates for a Maya voice: student-predicted durations scaled
+    to the real audio, teacher t_en, extracted F0 (batched autocorr, 300-sample
+    hops) and energy calibrated to teacher N stats. Rows tagged voice 2/3."""
+    import importlib.util
+    import json as _json
+    import os as _os
+    import sys as _sys
+    import types as _types
+
+    import numpy as _np
+    import soundfile as _sf
+    import torch
+
+    cfg = {"kayal": (2, 0, "kayal"), "siddhant": (3, 1, "siddhant")}[voice.lower()]
+    voice_idx, gender_row, dirname = cfg
+    training = ensure_paradee_mv("/data/teacher_mv/shards")
+    _sys.path.insert(0, str(training / "scripts"))
+    from student import TextStudent, alignment
+
+    spec09 = importlib.util.spec_from_file_location("g09", "/app/scripts/09_gen_teacher_kokoro_tamil.py")
+    g09 = importlib.util.module_from_spec(spec09); spec09.loader.exec_module(g09)
+    ns = _types.SimpleNamespace(repo_id="ragunath-ravi/Kokoro-82M-Tamil", config=None, model=None, voice="ta_female")
+    teacher = g09.load_model(ns, torch.device("cpu"))
+    be = g09.make_g2p()
+    student = TextStudent("s+mlp", n_voices=2).cpu().eval()
+    _ck = torch.load(training / "checkpoints" / "text_s+mlp_mv" / "last.pt", map_location="cpu")
+    student.load_state_dict(_ck["model"])
+    # teacher N calibration stats from female shard 0
+    _rows0 = torch.load(DATA / "teacher" / "shards" / "shard_0000.pt", map_location="cpu")[:20]
+    _n_all = torch.cat([r["N"].flatten().float() for r in _rows0])
+    n_mean, n_std = float(_n_all.mean()), float(_n_all.std() + 1e-6)
+    del _rows0, _n_all
+
+    def extract_f0_n(wav, frames600):
+        """F0 + energy at 300-sample hops, batched FFT-autocorrelation."""
+        hop, win = 300, 800
+        nfr = 2 * frames600
+        pad = max(0, win - (len(wav) - (nfr - 1) * hop))
+        x = _np.pad(wav, (0, pad)) if pad else wav
+        idx = _np.lib.stride_tricks.sliding_window_view(x, win)[::hop][:nfr]
+        if len(idx) < nfr:
+            idx = _np.pad(idx, ((0, nfr - len(idx)), (0, 0)))
+        frames = idx * _np.hanning(win).astype(_np.float32)
+        spec = _np.fft.rfft(frames, n=2048, axis=1)
+        ac = _np.fft.irfft(_np.abs(spec) ** 2, n=2048, axis=1)[:, :win]
+        ac = ac / (ac[:, [0]] + 1e-9)
+        lo, hi = int(24000 / 400), int(24000 / 60)
+        lag = _np.argmax(ac[:, lo:hi], axis=1) + lo
+        best = ac[_np.arange(nfr), lag]
+        f0 = _np.where(best > 0.45, 24000.0 / lag, 0.0).astype(_np.float32)
+        e_idx = _np.lib.stride_tricks.sliding_window_view(
+            _np.pad(wav, (0, max(0, nfr * hop - len(wav)))), hop)[::hop][:nfr]
+        if len(e_idx) < nfr:
+            e_idx = _np.pad(e_idx, ((0, nfr - len(e_idx)), (0, 0)))
+        loge = _np.log(_np.sqrt(_np.mean(e_idx ** 2, axis=1) + 1e-8) + 1e-4)
+        nrm = (loge - loge.mean()) / (loge.std() + 1e-6) * n_std + n_mean
+        return f0, nrm.astype(_np.float32)
+
+    def scale_durations(pred, total):
+        p = pred.astype(float)
+        p = p * (total / max(p.sum(), 1))
+        out = _np.maximum(1, _np.floor(p).astype(int))
+        while out.sum() < total:
+            out[_np.argmax(p - out)] += 1
+        while out.sum() > total:
+            j = int(_np.argmax(out))
+            if out[j] <= 1:
+                break
+            out[j] -= 1
+        return out
+
+    src = DATA / f"maya_{dirname}"
+    manifest = [_json.loads(l) for l in (src / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    out_shards = src / "shards"; out_shards.mkdir(parents=True, exist_ok=True)
+    buf, shard_i, made, skipped = [], 0, 0, 0
+    vocab = teacher.vocab
+    with torch.no_grad():
+        for rec in manifest:
+            wav, sr = _sf.read(rec["wav"], dtype="float32")
+            if sr != 24000 or len(wav) < 12000:
+                skipped += 1; continue
+            ps = g09.tamil_to_ipa(rec["text"], be)
+            if not ps or len(ps) > 400:
+                skipped += 1; continue
+            ids_list = [vocab[c] for c in ps if c in vocab]
+            if len(ids_list) < 3:
+                skipped += 1; continue
+            ids = torch.LongTensor([[0, *ids_list, 0]])
+            L = torch.tensor([ids.shape[1]])
+            mask = torch.zeros(1, ids.shape[1], dtype=torch.bool)
+            pd, _, _, _ = student(ids, L, voice=torch.tensor([gender_row]))
+            frames600 = len(wav) // 600
+            pred = scale_durations(torch.round(pd[0].clamp(min=1)).long().numpy(), frames600)
+            t_en = teacher.text_encoder(ids, L, mask)[0].half()
+            f0, nn_ = extract_f0_n(wav, frames600)
+            peak = float(_np.max(_np.abs(wav))) if len(wav) else 0.0
+            if peak > 0.99:
+                wav = wav * (0.95 / peak)
+            buf.append({
+                "ids": torch.LongTensor([0, *ids_list, 0]), "dur": torch.tensor(pred, dtype=torch.float32),
+                "pred_dur": torch.tensor(pred, dtype=torch.long), "d": torch.zeros(1, 1),
+                "t_en": t_en, "F0": torch.tensor(f0), "N": torch.tensor(nn_),
+                "audio": torch.tensor((_np.clip(wav[:frames600 * 600], -1, 1) * 32767).astype(_np.int16)),
+                "text": rec["text"], "ps": ps, "voice": int(voice_idx)})
+            made += 1
+            if len(buf) >= 500:
+                path = out_shards / f"shard_{shard_i:04d}.pt"
+                torch.save(buf, str(path) + ".tmp"); _os.replace(str(path) + ".tmp", path)
+                print(f"{voice} shard {shard_i}: {made} rows", flush=True)
+                shard_i += 1; buf = []
+        if buf:
+            path = out_shards / f"shard_{shard_i:04d}.pt"
+            torch.save(buf, str(path) + ".tmp"); _os.replace(str(path) + ".tmp", path)
+    commit_vol()
+    return J({"voice": voice, "voice_idx": voice_idx, "rows": made, "skipped": skipped, "shards": shard_i + (1 if made % 500 else 0)})
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=1800, memory=32768)
+def expand_voices4() -> dict:
+    """Expand 2-voice style tables to 4: rows [f, m, f(copy), m(copy)]."""
+    import torch
+
+    training = ensure_paradee_mv("/data/teacher_mv/shards")
+    jobs = [
+        (training / "checkpoints" / "text_s+mlp_mv" / "last.pt", "/data/mv4_init/text_side_4v.pt"),
+        (training / "checkpoints" / "vh2_mv_fullgan" / "last.pt", "/data/mv4_init/vhead_4v.pt"),
+    ]
+    (DATA / "mv4_init").mkdir(parents=True, exist_ok=True)
+    info = {}
+    for src, dst in jobs:
+        ck = torch.load(src, map_location="cpu")
+        sd = dict(ck["model"])
+        key = next(k for k, v in sd.items() if k.endswith("style") and torch.is_tensor(v) and v.ndim == 2)
+        old = sd[key]
+        sd[key] = torch.cat([old, old[0:1], old[1:2]], dim=0).contiguous()
+        torch.save({"model": sd}, dst)
+        info[str(dst)] = {"key": key, "from": list(old.shape), "to": list(sd[key].shape)}
+        print(dst, info[str(dst)], flush=True)
+    commit_vol()
+    return J(info)
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=600)
+def prepare_mv4_data() -> dict:
+    """Symlink all 4 voices' shards into /data/teacher_mv4/shards in voice order."""
+    import os
+
+    dst = DATA / "teacher_mv4" / "shards"
+    dst.mkdir(parents=True, exist_ok=True)
+    for old in dst.glob("shard_*.pt"):
+        old.unlink()
+    groups = []
+    for src_dir in (DATA / "teacher" / "shards", DATA / "teacher_male" / "shards",
+                    DATA / "maya_kayal" / "shards", DATA / "maya_siddhant" / "shards"):
+        groups.append(sorted(src_dir.glob("shard_*.pt")))
+    counts = [len(g) for g in groups]
+    if any(c == 0 for c in counts):
+        raise RuntimeError(f"missing shards per voice: {counts}")
+    i = 0
+    for g in groups:
+        for src in g:
+            (dst / f"shard_{i:04d}.pt").symlink_to(Path(os.path.relpath(src, dst)))
+            i += 1
+    commit_vol()
+    return J({"per_voice_shards": counts, "total": i})
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="A10G", timeout=43200, memory=32768)
+def train_text_mv4(steps: int = 8000, bs: int = 32) -> dict:
+    if steps <= 0:
+        steps = 8000
+    return _train("train_text_mv4", mv=True, shards_dir="/data/teacher_mv4/shards", cmd=
+                  ["scripts/train_text.py", "s+mlp", "--steps", str(steps), "--bs", str(bs),
+                   "--device", "cuda", "--n-voices", "4",
+                   "--init-from", "/data/mv4_init/text_side_4v.pt", "--tag", "_mv4"])
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="A10G", timeout=43200, memory=32768)
+def train_vhead_mv4(steps: int = 30000, bs: int = 16) -> dict:
+    if steps <= 0:
+        steps = 30000
+    return _train("train_vhead_mv4", mv=True, shards_dir="/data/teacher_mv4/shards", cmd=
+                  ["scripts/train_vhead.py", "--head", "v2", "--fine-stft",
+                   "--harm-weight", "2", "--mod-weight", "5", "--shards", "999",
+                   "--n-voices", "4", "--steps", str(steps), "--bs", str(bs),
+                   "--eval-every", "10000", "--init-from", "/data/mv4_init/vhead_4v.pt",
+                   "--tag", "2_mv4_full", "--device", "cuda"])
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="A10G", timeout=43200, memory=32768)
+def train_vhead_gan_mv4(steps: int = 10000, bs: int = 8) -> dict:
+    if steps <= 0:
+        steps = 10000
+    return _train("train_vhead_gan_mv4", mv=True, shards_dir="/data/teacher_mv4/shards", cmd=
+                  ["scripts/train_vhead.py", "--head", "v2", "--fine-stft",
+                   "--harm-weight", "2", "--mod-weight", "5", "--shards", "999",
+                   "--n-voices", "4", "--gan", "--mel-weight", "3", "--bs", str(bs),
+                   "--init-from", "checkpoints/vh2_mv4_full/last.pt", "--steps", str(steps),
+                   "--tag", "2_mv4_fullgan", "--device", "cuda"])
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=3600, memory=16384)
+def export_mv4() -> dict:
+    training = ensure_paradee_mv("/data/teacher_mv4/shards")
+    import json as _json
+    import shutil
+    import torch
+
+    dec = training / "checkpoints" / "vh2_mv4_fullgan" / "last.pt"
+    txt = training / "checkpoints" / "text_s+mlp_mv4" / "last.pt"
+    for q in (dec, txt):
+        if not q.exists():
+            raise RuntimeError(f"missing checkpoint {q} -- run MV4 training stages first")
+    held_rows = torch.load(DATA / "teacher_mv4" / "shards" / "shard_0000.pt", map_location="cpu")[:4]
+    held_path = training / "data" / "heldout_200.jsonl"
+    held_path.write_text(
+        chr(10).join(_json.dumps({"phonemes": r["ps"], "text": r["text"]}, ensure_ascii=False) for r in held_rows) + chr(10),
+        encoding="utf-8")
+    cfg = next((DATA / "hf-cache" / "hub" / "models--ragunath-ravi--Kokoro-82M-Tamil" / "snapshots").glob("*/config.json"))
+    run_cmd([sys.executable, "scripts/export_paradee_v1_2.py", str(dec),
+             "--text", str(txt), "--config", str(cfg),
+             "--voices", "ta_female,ta_male,maya_kayal,maya_siddhant", "--out", "models/paradee_v1.4mv"], cwd=training)
+    out = DATA / "outputs" / "paradee_v1.4mv"
+    out.mkdir(parents=True, exist_ok=True)
+    for f in (training / "models" / "paradee_v1.2mv".replace("v1.2mv", "v1.4mv")).glob("*"):
+        if f.is_file():
+            shutil.copy2(f, out / f.name)
+    commit_vol()
+    return J(list_dir(out, "exported 4-voice ONNX (download with: modal volume get paradee-tamil-data outputs/paradee_v1.4mv ./out)"))
+
+
 # ---------------------------------------------------------------- corpus
 @app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=3600)
 def build_prompts(n: int = 25000) -> dict:
@@ -840,9 +1151,9 @@ def normalize_shards() -> dict:
 
 
 # ---------------------------------------------------------------- multi-voice (Paradee 1.2 recipe)
-def ensure_paradee_mv() -> Path:
+def ensure_paradee_mv(shards_dir: str = "/data/teacher_mv/shards") -> Path:
     """Clone (once) + standard patch + MV patches + link combined shards.
-    Link-idempotent: if data/teacher already points at teacher_mv it is left
+    Link-idempotent: if data/teacher already points at the target it is left
     untouched, so parallel MV containers cannot flip each other's data."""
     if not (PARADEE_DIR / ".git").exists():
         WORK.mkdir(parents=True, exist_ok=True)
@@ -854,7 +1165,7 @@ def ensure_paradee_mv() -> Path:
     (training / "checkpoints").mkdir(parents=True, exist_ok=True)
     (training / "models").mkdir(parents=True, exist_ok=True)
     link = training / "data" / "teacher"
-    target = DATA / "teacher_mv" / "shards"
+    target = Path(shards_dir)
     target.mkdir(parents=True, exist_ok=True)
     if link.is_symlink() and link.resolve() == target.resolve():
         pass  # already correct: do not touch (parallel safety)
@@ -987,8 +1298,8 @@ def warm_mv() -> dict:
     return J({"link": str(link.resolve()), "shards_visible": n})
 
 # ---------------------------------------------------------------- Paradee training (resumable)
-def _train(stage: str, cmd: list[str], mv: bool = False) -> dict:
-    training = ensure_paradee_mv() if mv else ensure_paradee()
+def _train(stage: str, cmd: list[str], mv: bool = False, shards_dir: str | None = None) -> dict:
+    training = ensure_paradee_mv(shards_dir or "/data/teacher_mv/shards") if mv else ensure_paradee()
     if mv:
         _n = len(list((training / "data" / "teacher").glob("shard_*.pt")))
         print(f"{stage}: MV teacher shards visible: {_n}", flush=True)
@@ -1127,6 +1438,22 @@ def main(stage: str = "smoke", voice: str = "ta_female", limit: int = 0,
         print(maya_poc.remote())
     elif stage == "warm_mv":
         print(warm_mv.remote())
+    elif stage == "maya_gen":
+        print(maya_gen.remote(voice=voice, limit=limit or 4000))
+    elif stage == "maya_shards":
+        print(maya_to_shards.remote(voice=voice))
+    elif stage == "expand4":
+        print(expand_voices4.remote())
+    elif stage == "prepare_mv4":
+        print(prepare_mv4_data.remote())
+    elif stage == "train_text_mv4":
+        print(train_text_mv4.remote(steps=steps, bs=bs or 32))
+    elif stage == "train_vhead_mv4":
+        print(train_vhead_mv4.remote(steps=steps, bs=bs or 16))
+    elif stage == "train_vhead_gan_mv4":
+        print(train_vhead_gan_mv4.remote(steps=steps, bs=bs or 8))
+    elif stage == "export_mv4":
+        print(export_mv4.remote())
     elif stage == "build_prompts":
         print(build_prompts.remote(n=n))
     elif stage == "gen_teacher":
