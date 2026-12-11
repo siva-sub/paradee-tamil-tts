@@ -1,0 +1,214 @@
+# Space-efficient Tamil ASR. Knobs for STT_PLAN.md.
+# Naturalness/quality is measured by CER + PER + blind review; size is measured
+# in int8 ONNX BYTES and peak RAM, not parameter count.
+
+target:
+  languages: [ta, en_codemix]
+  sample_rate: 16000
+  feature_dim: 80            # log-mel, 25 ms window / 10 ms hop
+  max_int8_onnx_mb: 50
+  min_rtf_1core: 20
+  streaming_chunks_ms: [160, 320, 640]
+  word_latency_ms: {160: 302, 320: 423, 640: 626}   # Scicom v6 reference
+  word_timestamp_tolerance_s: 0.2     # Kili: 94% within 0.2 s
+
+teachers:                    # pseudo-label generators, NOT deployed
+  read:
+    model: lemuralabs/tamil-asr-qwen3
+    licence: apache-2.0
+    fleurs_ta_cer: 7.95
+    fleurs_ta_wer: 25.27
+    note: 1.7B, 1475 h training data, two-stage LoRA recipe
+  conversational:
+    model: shrirajh/parakeet-tamil-kili
+    licence: cc-by-sa-4.0        # labels only; check terms before commercial use
+    indicvoices_per: 9.44
+    note: verbatim, native word timestamps, 0.9 GB int8 encoder -- teacher only
+  code_switch:
+    model: MERaLiON/MERaLiON-3-3B-ASR
+    licence: meralion-3-public-licence   # custom; check before commercial use
+    tamil_wer: 25.83
+    note: EN<->Tamil benchmark has 2184 samples / 9.0 h
+  ctc_posteriors:
+    model: ai4bharat/indic-conformer-600m-multilingual
+    purpose: frame-level KD + CTC segmentation / forced alignment
+  holdout_judge:              # Maya 2's ASR-2 rule: held out from EVERYTHING
+    exclude_from: [training, reward_generation, checkpoint_selection, pseudo_labels]
+    purpose: unbiased final scoring
+
+student:
+  recipe: Scicom-intl/Tiny-Malaysian-STT-CTC + Transducer (Apache-2.0)
+  toolkit: Gilgamesh-J/X-ASR (icefall Zipformer train/export, sherpa-onnx)
+  encoder: small causal Zipformer, 6-12 layers, d=128-192, ~30-40M params
+  heads:
+    ctc:
+      params: 36800000
+      int8_mb: 42.1
+      speed_1core: 28
+      fleurs_ta_wer: 20.0
+      cv22_ta_wer: 12.2
+    transducer:
+      params: 41700000
+      int8_mb: 49.8
+      speed_1core: 21
+      fleurs_ta_wer: 16.0
+      cv22_ta_wer: 8.3
+  vocab: tamil_akshara       # ~300 consonant+vowel-sign units + Latin pieces
+  vocab_note: "Kili appended 2044 Tamil pieces -> 57 to 27 tokens/sentence; a Tamil-only model needs far fewer"
+  decoding: greedy_search
+  lm: optional small KN 5-gram with Latin-gate (Kili's lm/)
+  quantisation: qat           # QAT, then int8 ONNX -- Thedal V11 saw INT8 P/V phoneme flip
+  weight_averaging: 5-10 short continuation runs  # Scicom v4.1 -> v6; free accuracy
+
+data:
+  labelled:
+    - {name: ai4bharat/indicvoices, hours: 803, licence: cc-by-4.0, kind: conversational}
+    - {name: ai4bharat/Shrutilipi, hours: 462, licence: cc-by-4.0, kind: read}
+    - {name: ai4bharat/kathbath, hours: 172, licence: cc-by-4.0, kind: read}
+    - {name: google/fleurs, hours: 38, licence: cc-by-4.0, kind: read, reserve_test: true}
+    - {name: sulabhkatiyar/indic-tts-mini-24k, hours: 32, licence: cc-by-4.0, kind: studio}
+    - {name: zhagaramlabs/tamil-conversational-speech, kind: spontaneous_tanglish, gated: true}
+    - {name: mozilla-foundation/common_voice_22_0, kind: read}
+  pseudo_labelled:
+    teacher_fraction: 0.8    # Scicom: teacher transcribed 80% of 4071 h
+    keep_only_confident: true
+    human_labels_cover: [tamil, dialects, code_mix, telephone, hard_acoustics]
+  synthetic:
+    generator: maya-research/maya2-native   # closes the loop with PLAN.md
+    hours: 100-500
+    text: vishnu-n/Tanglish-Corpus-185k
+    note: Kili used 525 h of Maya 2 synthetic Tamil-English, random speaker vectors
+  augmentation:
+    telephone_line_fraction: 0.45
+    also: [noise, reverb, codec, babble, overlapping_talkers, speed_pm_10]
+
+label_normalisation:
+  verbatim: true              # keep spoken forms; formalisation is a text model's job
+  spoken_to_written_rewrite_rate_target: 0.0   # Kili: others rewrite 53-54% of forms
+  loanwords: latin_with_tamil_suffix   # meeting-க்கு, office-ல; precision-first partial labels
+  numbers: tamil_words
+  punctuation: text_model_add_only    # may add marks, never change letters
+  tools: [zhagaramlabs/maatru-v1, uraikal]
+  drop_broken_duplicate_labels: true   # Kili removed ~31k; Scicom audited reference errors
+
+eval:
+  primary: cer
+  also: [fold_wer, fold_cer, per, eer, confusion_matrix, paired_bootstrap, buckets, blind_review]
+  per_merger_groups:        # Kili's merger-aware weights, substitution cost 0.25
+    - [ல, ள, ழ]
+    - [ண, ந, ன]
+    - [ர, ற]
+    - [short_vowel, long_vowel]
+  sets: [uraikal_a1, fleurs_ta, common_voice_22_ta, kathbath, indicvoices, sea_speechbench_codeswitch]
+  bootstrap: 10000
+  ci: 0.95
+  note: "WER is unstable for agglutinative Tamil (Kuyil: 2.7% CER vs 17.2% WER on real recordings)"
+  reference_audit: by_ear    # Kili: 7% of Kathbath 'errors' were reference errors
+
+synergy_with_tts:
+  uses:
+    - teacher_audio_quality_gate      # PLAN.md Stage 3
+    - cer_judge                       # PLAN.md Stage 9
+    - forced_aligner_for_route_c     # PLAN.md Stage 5 (CTC segmentation)
+    - word_timestamps
+  circularity_warning: "keep a real-speech held-out set and an independent judge; do not score TTS with an ASR trained on that TTS's own synthetic audio"
+
+size_reference:               # why kili / MERaLiON / X-ASR are teachers, not targets
+  kili_int8_encoder_gb: 0.9
+  kili_peak_ram_gb: 2.8
+  x_asr_fp32_encoder_mb: 593
+  meralion_3_3b_bf16_gb: 6
+  scicom_ctc_int8_mb: 42.1
+  scicom_transducer_int8_mb: 49.8
+  thedal_v11_int8_mb: 98
+
+# High-accuracy Tamil ASRs: study their RECIPES, do not deploy them.
+# See STT_PLAN.md section 1d for the full adaptation map.
+high_accuracy_recipes:
+  - model: bodhan-ai/indic-transcribe-core
+    params: 1222553584
+    licence: indic-open-model-licence-v1.0   # gated
+    architecture: "nvidia/canary-1b-v2: FastConformer 32-layer/811M encoder + Transformer decoder, task tokens for LID"
+    tamil_per: {kathbath: 1.33, fleurs: 5.27, openslr65: 0.69, indicvoices: 11.52}
+    note: best read Tamil in Kili's comparison
+  - model: Prahaladha/hima-asr
+    params: 460000000
+    licence: apache-2.0-own-parts + gemma-terms
+    architecture: "Qwen3-ASR-1.7B audio encoder (12.5 fps) + projector + Gemma-3-270M decoder, vocab trimmed 262144 -> 63335, + 17.5M multitask decision head"
+    tamil_wer: 17.4
+    data: "132130 h scraped/relabelled + 49061 h open (only 22121 h human-typed); sample by label provenance; finish on human-typed"
+  - model: ARTPARK-IISc/SraVaani-1.0
+    params: 430000000
+    licence: mit
+    architecture: "3-stage: wav2vec2-style contrastive SSL on 29912 h unlabelled Vaani; audio-image alignment with frozen SigLIP2-Large (11.85M pairs, SigLIP sigmoid + MaxSim); hybrid TDT-CTC fine-tune (lambda_ctc=0.3, TDT durations 0..4, BPE 5000, 17-layer FastConformer d=1024, 8x subsampling, 128 mel, lr 1e-5, 50 epochs)"
+    tamil_train_hours: 1441
+    note: gains from alignment come with NO new audio and NO transcripts
+  - model: lemuralabs/tamil-asr-qwen3
+    params: 1700000000
+    licence: apache-2.0
+    architecture: "2-stage: full FT on 803 h conversational IndicVoices -> LoRA r64/a128 on read corpora; LoRA beat full FT; beam 5"
+    fleurs_ta_cer: 7.95
+  - model: AI4Bharat/vistaar (IndicWhisper)
+    data: "10700 h labelled / 12 languages / 59 domain benchmarks; lowest WER on 39/59"
+  - model: nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B
+    architecture: "Parallel Expert Encoder (ASR + frozen diarization) + Mamba-Transformer MoE LLM; SFT + short RL; MTP + CTC timestamp heads"
+
+# Training-time techniques that cost ZERO bytes at inference -- the core of
+# getting high accuracy into a 30-50 MB student.
+adaptation_techniques:
+  ssl_pretraining:
+    from: SraVaani
+    port: "contrastive wav2vec2-style pretrain of the SMALL encoder on unlabelled Tamil audio before supervised ASR"
+    inference_cost_bytes: 0
+  hybrid_ctc_transducer:
+    from: [SraVaani, IndicConformer, Kili, Scicom]
+    port: "dual heads: CTC for alignments/timestamps/timestamps, TDT/transducer for accuracy; lambda_ctc ~0.3"
+    inference_cost_bytes: 1000000
+  auxiliary_heads:
+    from: [Hima, Nemotron, SraVaani]
+    port: "LID / spoken-vs-written / numbers / intent heads during training, dropped at export"
+    inference_cost_bytes: 0
+  vocabulary_surgery:
+    from: [Hima, Kili, Shruti, SraVaani]
+    port: "Tamil-only akshara ~300 units + Latin; romanisation-based embedding warm start"
+    inference_cost_bytes: negative
+  quality_weighted_sampling:
+    from: Hima
+    port: "sample human-typed higher than pseudo-labelled; finish with a short human-typed pass"
+    inference_cost_bytes: 0
+  staged_lora_adaptation:
+    from: lemuralabs
+    port: "conversational pretrain -> low-LR/LoRA read pass -> human-typed finish"
+    inference_cost_bytes: 0
+  kd_with_unlabelled:
+    from: [arxiv:2110.03334, Interspeech-2025-zhang25n, Hima]
+    port: "teacher ensemble + confidence/2-teacher/LID/length filters + one-best-path transducer KD or CTC KD"
+    evidence: "WERR 11.5% -> 48.2% when 860 h unlabelled audio added; 91M -> 21M Zipformer student"
+    inference_cost_bytes: 0
+  lm_shallow_fusion:
+    from: [Kili, arxiv:2110.03334]
+    port: "compact pruned n-gram with Latin gate; LM-fused teacher transcripts as KD targets"
+    inference_cost_bytes: 5000000
+  timestamps:
+    from: [Kili, Nemotron, IndicConformer]
+    port: "free from CTC head; doubles as TTS forced aligner"
+    inference_cost_bytes: 0
+  qat_and_soup:
+    from: [Shruti, Scicom]
+    port: "4-bit QAT from the start + average 5-10 short runs"
+    inference_cost_bytes: 0
+
+small_baselines:
+  - model: udgamlabs/shruti-tamil
+    params: 55900000
+    int4_mb: 29.7
+    licence: apache-2.0
+    architecture: "Cactus Whistle: 8+8 encoder/decoder, width 512, +700 Tamil pieces, all weights retrained with 4-bit QAT (8-bit activations)"
+    speed: "10.8x RT on 2021 Samsung Galaxy F62, 64 MB peak RAM; WASM/Android/iOS"
+    wer: {fleurs: 38.5, kathbath_unknown: 33.2, diarbench: 52.5}
+    note: "best measured under 100 MB (Nov 2 2026) -- but did NOT include Scicom v6 (Nov 30), and different FLEURS subsets/normalisers; run both on one set"
+  - model: OpenVoiceOS/ai4bharat-indicconformer-ta-onnx
+    int8_mb: 137.7
+    licence: mit
+    architecture: "ONNX export of AI4Bharat hybrid CTC/RNNT Tamil large"
+    wer: {fleurs: 27.8, kathbath: 25.0, diarbench: 58.7}

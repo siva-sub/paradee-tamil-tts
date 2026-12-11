@@ -1,0 +1,63 @@
+Paradee Tamil
+Copyright 2026 siva-sub (sivasub987)
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project is a distillation of, and builds directly on, the following
+open work. Thank you to all of them:
+
+  * Paradee — Sahil Mahendrakar (https://github.com/sahilmahendrakar/paradee)
+    Apache-2.0. The half-wise distillation method, training scripts
+    (gen_teacher / regen_audio / train_text / train_decoder / train_vhead /
+    export), TextStudent and StudentDecoder modules, the v1.1 harmonic
+    source-filter head, harmonic/modulation statistic losses, and the
+    int8 ONNX export machinery. This repository's training follows
+    Paradee's published schedule throughout.
+
+  * Kokoro-82M — hexgrad (https://huggingface.co/hexgrad/Kokoro-82M)
+    Apache-2.0. Base architecture (StyleTTS2 + iSTFTNet) and modules
+    (CustomAlbert, ProsodyPredictor, TextEncoder) reused at smaller widths.
+
+  * Kokoro-82M-Tamil — ragunath-ravi
+    (https://huggingface.co/ragunath-ravi/Kokoro-82M-Tamil)
+    Apache-2.0. The teacher checkpoint distilled here, including its
+    ta_female/ta_male voicepacks. The demo Space's checkpoint-conversion
+    code (_load_converted_kmodel) independently implements the
+    original0->weight_g remap our loader also performs.
+
+  * StyleTTS2 — Li et al. (https://github.com/yl4579/StyleTTS2)
+    Architecture and training code underlying Kokoro.
+
+  * kikiri-tts — semidark (https://github.com/semidark/kikiri-tts)
+    Apache-2.0. Two-stage Kokoro fine-tuning pipeline used to train the
+    teacher checkpoint.
+
+  * Rasa dataset — AI4Bharat, IIT Madras
+    (https://huggingface.co/datasets/ai4bharat/Rasa) CC BY 4.0.
+    Tamil studio speech (female/male speakers) the teacher was trained on.
+    Required attribution: Praveen Srinivasa Varadhan, Ashwin Sankar,
+    Giri Raju and Mitesh M. Khapra, "Rasa: Building Expressive Speech
+    Synthesis Systems for Indian Languages in Low-resource Settings",
+    INTERSPEECH 2024.
+
+  * Tamil Wikipedia contributors (CC BY-SA 4.0) — prompt sentences via
+    wickkiey/tamil-wikipedia-chunked (CC BY-SA 4.0).
+
+  * eSpeak NG — GPL-3.0. Used at *training time only* as the Tamil G2P teacher
+    (its output is distilled into our corpus phonemes). It is not bundled
+    or shipped at inference in this release; a learned G2P is planned.
+
+  * misaki — hexgrad (Apache-2.0) — English G2P lineage referenced for
+    code-mixed text handling.
+
+  * Modal Labs — GPU compute infrastructure used to generate the corpus and
+    train this model. Infrastructure only; no affiliation or endorsement.
+
+Baselines studied and learned from (not redistributed here):
+  Indic Tiny TTS (Sulabh Katiyar), Mithi (Oomni), Vachik Bhava (viswamaicoe),
+  Kuyil (Zhagaram Labs), Maya 2 Native (Maya Research), Shruti / Cactus
+  Whistle (Udgam Labs / Cactus Compute), Scicom Tiny STT, Kili ASR
+  (shrirajh), MERaLiON-3-ASR (A*STAR I2R).
+
+No affiliation with any of the above. Voices in the teacher checkpoint
+derive from real Rasa speakers; do not use this model to impersonate them.

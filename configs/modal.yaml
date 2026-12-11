@@ -1,0 +1,42 @@
+# Modal execution for PLAN_KOKORO_TAMIL.md Track A. See modal_app.py.
+app_name: paradee-tamil-tts
+volume: paradee-tamil-data        # mounted at /data: HF cache, prompts, teacher shards, Paradee clone, checkpoints, outputs
+profile: sivasub987               # `modal profile current` must print this; no secret in repo
+python: "3.12"
+
+stages:
+  smoke:            {gpu: null,   timeout_s: 600,   purpose: "torch/espeak/scripts/volume check (~1 min after first image build)"}
+  audit:            {gpu: L4,     timeout_s: 1800,  purpose: "24 teacher sentences -> shards + sample WAVs in /data/audit"}
+  build_prompts:    {gpu: null,   timeout_s: 3600,  purpose: "/data/prompts/{train,heldout}.jsonl from /data/raw/ta.txt or HF fallback"}
+  gen_teacher:      {gpu: L4,     timeout_s: 21600, purpose: "Kokoro-82M-Tamil intermediates -> /data/teacher/shards (resumable)"}
+  regen:            {gpu: null,   timeout_s: 21600, purpose: "Paradee CPU re-render with fixed seeds (resumable via audio_cpu flag)"}
+  train_text:       {gpu: A10G,   timeout_s: 43200, purpose: "s+mlp 8000 steps bs32 (--through-decoder optional)"}
+  train_decoder1:   {gpu: A10G,   timeout_s: 43200, purpose: "decoder A 50000 steps bs16"}
+  train_decoder_gan10: {gpu: A10G, timeout_s: 43200, purpose: "GAN stage mel-weight 10, 5000 steps bs8, init dec_A"}
+  train_decoder_gan3:  {gpu: A10G, timeout_s: 43200, purpose: "GAN stage mel-weight 3, 5000 steps bs8 shards 8, init dec_A_gan10"}
+  train_vhead:      {gpu: A10G,   timeout_s: 43200, purpose: "v1.1 head v2, harm 2 / mod 5, fine-stft, 40000 steps (NO --utmos: English-trained)"}
+  train_vhead_gan:  {gpu: A10G,   timeout_s: 43200, purpose: "v1.1 GAN mel-weight 3, 15000 steps bs8, init vh2_full"}
+  export:           {gpu: null,   timeout_s: 3600,  purpose: "int8 ONNX -> /data/outputs/paradee_v1.1 (expect ~8.5 MB, ~62x RT 1 thread)"}
+
+commands:
+  - modal run modal_app.py --stage smoke
+  - modal run modal_app.py --stage audit
+  - modal run modal_app.py --stage build_prompts
+  - modal run modal_app.py --stage gen_teacher --limit 500
+  - modal run modal_app.py --stage gen_teacher
+  - modal run modal_app.py --stage regen
+  - modal run modal_app.py --stage train_text
+  - modal run modal_app.py --stage train_decoder1
+  - modal run modal_app.py --stage train_decoder_gan10
+  - modal run modal_app.py --stage train_decoder_gan3
+  - modal run modal_app.py --stage train_vhead
+  - modal run modal_app.py --stage train_vhead_gan
+  - modal run modal_app.py --stage export
+  - modal volume get paradee-tamil-data outputs/paradee_v1.1 ./out/paradee_v1.1
+  - modal volume put paradee-tamil-data ./ta.txt raw/ta.txt   # optional prompt source override
+
+notes:
+  - "Every trainer resumes from checkpoints/<run>/last.pt on the volume; a timeout = re-run the same stage."
+  - "ensure_paradee() clones Paradee once to /data/work/paradee and applies modal_support/patch_paradee.py (Tamil load_teacher + SENTS + af_heart->ta_female)."
+  - "Image: debian_slim py3.12 + apt espeak-ng/ffmpeg/git + pip torch/kokoro/phonemizer-fork/onnxruntime; scripts/, configs/, modal_support/ baked via add_local_dir -- re-run picks up edits."
+  - "No GPU stage has a hardcoded device='mps'; all use --device cuda. eSpeak is training-time only (GPL-3.0) -- ship a learned G2P in the product."

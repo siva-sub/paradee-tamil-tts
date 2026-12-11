@@ -1,0 +1,23 @@
+# --- teacher generation (Linux + CUDA 12.8 + Python 3.10-3.12) ---
+# Install Maya 2 from source; it pins torch 2.8.0 (cu128), transformers 5.6.2,
+# speechbrain 1.1.2. See https://github.com/MayaResearch/maya2-native
+# pip install -e ".[server]" --extra-index-url https://download.pytorch.org/whl/cu128
+soundfile>=0.12
+numpy>=1.26
+
+# --- prompt / feature / G2P work (no GPU needed) ---
+pyyaml>=6.0
+# datasets>=3.0            # only if you use --hf-dataset in 01_build_prompts.py
+# librosa>=0.10            # optional, for pyin F0; 03 has a numpy YIN-like fallback
+# misaki[en]>=0.9.4        # dev-only G2P audit (espeak-ng is GPL-3.0)
+# phonemizer-fork>=3.3.2
+
+# --- evaluation ---
+# transformers>=5.0        # ASR judge
+# torch>=2.4
+# speechbrain>=1.1          # ECAPA speaker similarity (optional)
+# jiwer>=3.0                # optional; 04_eval.py implements CER/WER directly
+
+# --- student training / export (use Paradee's own uv lock) ---
+# cd paradee/training && uv sync
+# onnx>=1.16 ; onnxruntime>=1.18

@@ -1,0 +1,13 @@
+# weights / checkpoints (published on Hugging Face, not GitHub)
+*.pt
+*.pth
+*.onnx
+checkpoints/
+out/
+
+# local state
+__pycache__/
+*.pyc
+.modal.toml*
+logs/
+.env

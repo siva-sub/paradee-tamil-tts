@@ -1,0 +1,175 @@
+# Every knob for the Tamil distillation. Keep this under version control:
+# regenerating a corpus with different settings makes checkpoints incomparable.
+
+# Naturalness is the PRIMARY metric (Paradee/Mithi sound nice, Kuyil does not).
+# CER, size and speed are guardrails. See PLAN.md section 0.
+primary_metric: blind_ab_preference
+
+target:
+  language: ta
+  sample_rate: 24000
+  voices: [kayal]             # Maya 2 built-in voice; add a second only after v1
+  max_tokens: 400             # per-chunk cap (Tamil compounds are long)
+  int8_max_mb: 10
+  min_rtf_1thread: 20
+  stretch_size_mb: 3          # Kuyil-sized, but its FARGAN renderer is NOT acceptable
+
+teacher:
+  model: maya-research/maya2-native
+  lang: ta
+  # Kayal is the only "natural conversational" voice with explicit Tamil
+  # training data (en + ta). Ahana/Vaidehi/Malini/Charvi/Anirban/Nakul/
+  # Siddhant/Satvik also list ta. Abhay is en+hi only (cross-lingual).
+  voice: Kayal
+  normalize: true
+  max_seats: 1                # REQUIRED: seed reproducibility needs isolated requests
+  seed_base: 0
+  temperature: null          # null = engine release defaults
+  top_p: null
+  expected_hours: 30
+  expected_gpu_hours: 4       # RTF ~0.13 on one H100 stream, sequential
+
+# ROUTE D (hybrid) -- the one to build.
+# Front end from Indic Tiny TTS (characters, no G2P/aligner), renderer +
+# losses from Paradee (the part that sounds nice).
+student:
+  route: D_hybrid
+  frontend:
+    vocab: tamil_characters    # 74 symbols; also covers Grantha, vowel signs, pulli
+    alternative: kuyil_74_phone_set   # stop allophony + doubled consonants, MFA
+    normalizer: latin-read-v1.4
+    unicode: NFC
+    espeak: false              # GPL-3.0, not needed
+  durations: monotonic_alignment_search   # Matcha MAS, no external forced aligner
+  acoustic_model: matcha_style_flow_or_paradee_text_side
+  # Train the SAME text side three times and pick the winner by blind listening.
+  renderer_ab:
+    - id: paradee_v1_1_head   # DEFAULT: 80 fps sines from F0 + shaped noise
+      params: ~0 (analytic)
+      int8_estimate_mb: 8.5
+      speed_1thread: 62
+      why: "you said Paradee sounds nice; harm_weight/mod_weight fix the buzz"
+    - id: kokoro_istftnet     # Mithi's decoder, 53.31M fp32 before distillation
+      why: "same renderer lineage as Paradee"
+    - id: vocos_frozen        # Indic Tiny TTS, MIT
+      why: "high-quality learned vocoder, unverified by your ear"
+      int8_estimate_mb: 23
+    - id: istftnet_c8c8_384   # Ninada's DISTILLED Tamil iSTFTNet config
+      config: {upsample: [8, 8], channels: [384, 192, 96], n_fft: 16, hop: 4, total_hop: 256}
+      adversarial_steps: 30000   # MPD + MSD + MR-STFT + sub-band
+      why: "published Tamil iSTFTNet recipe; 4th A/B arm, not the default"
+      tamil_mcd_db: {male: 1.467, female: 1.125}
+  # DO NOT use these Kuyil parts as the final renderer:
+  reject_renderer: fargan    # tiny parametric vocoder, no GAN refinement
+
+# Evidence behind the renderer ranking (see PLAN.md section 2b).
+renderer_evidence:
+  tamil_istftnet:
+    - model: viswamaicoe/vachik-bhava-indic-82M   # Kokoro/StyleTTS2 + iSTFTNet
+      licence: cc-by-sa-4.0                       # share-alike: beware as a BASE
+      tamil_cer: {female: 2.63, male: 2.31}       # vs real 2.68 / 3.19
+      tamil_utmos: {female: 3.64, male: 3.35}      # vs real 3.96 / 3.83
+      decoder_share_of_runtime: 0.88               # why Paradee's head wins on speed
+      note: "Tamil sandhi rules, own phone set, no number normalisation, no code-mix"
+    - model: gnumanth/ninada                        # distilled c8c8_384 iSTFTNet
+      licence: cc-by-4.0                            # code MIT
+      paper: https://arxiv.org/html/2611.10035v2
+  general_vocoder_literature:                      # English LibriTTS/LJSpeech only
+    vocos_paper_utmos: {hifi_gan: 3.669, istftnet: 3.564, vocos: 3.734}
+    vocos_paper_pesq: {hifi_gan: 3.093, istftnet: 2.942, vocos: 3.70}
+    istftnet2_config_sensitivity_mos: {C8C8_14: 4.12, C8C11_32: 3.71}
+    wavenext: "iSTFT upsampling does not work as expected; phase/magnitude mismatch"
+    revisiting_vocos: "Vocos good at magnitude, weaker at phase"
+    bigvgan_mos: 4.29
+  caveat: "No controlled Tamil A/B of renderers exists; UTMOS is English-trained. Run 06 + 07."
+
+training:
+  fork: https://github.com/sahilmahendrakar/paradee/tree/main/training
+  text_steps: 8000
+  text_bs: 32
+  text_through_decoder: true
+  decoder_steps: 50000
+  decoder_gan: [5000, 5000]    # mel-weight 10 then 3 -- Kuyil skipped adversarial
+  vhead_steps: 40000
+  vhead_gan_steps: 15000
+  harm_weight: 2               # harmonic-to-noise energy per band (buzz fix)
+  mod_weight: 5                # pitch-synchronised upper-band modulation
+  head: v2                      # v1.1 head ONLY; v1.0 is buzzy (1.3 dB vs 3.9 dB)
+  buzz_check:
+    probe_script: scripts/07_renderer_probe.py
+    band_hz: [2000, 4000]
+    teacher_db: 3.1           # Kokoro
+    paradee_v1_0_db: 1.3       # buzzy
+    paradee_v1_1_db: 3.9      # clean
+    min_db: 3.0
+  route_a_fallback:           # if the Paradee port stalls
+    steps: 125000
+    batch: 32
+    n_feats: 100
+    n_timesteps: 4
+    temperature: 0.667
+    t4_hours: 10
+
+real_data:                    # optional grounding set, natural timbre + ready QA
+  dataset: sulabhkatiyar/indic-tts-mini-24k
+  voices: [ta_F, ta_M]        # 14.48 h + 17.78 h train, CC-BY-4.0 (Rasa)
+  licence: cc-by-4.0
+  qa_overlays: [qa/ta_F_qa.parquet, qa/ta_M_qa.parquet]
+  pilot: index/pilot.parquet  # 8 h per voice for quick experiments
+
+prompts:
+  n_total: 25000
+  holdout: 500                 # plus 100 FLORES-200 Tamil sentences, never trained on
+  min_tamil_chars: 12
+  max_tamil_chars: 220
+  min_script_ratio: 0.55
+  buckets:
+    plain: 0.45
+    long_words: 0.10
+    retroflex: 0.10
+    grantha: 0.05
+    numbers: 0.10
+    code_mix: 0.10
+    names: 0.05
+    short_turns: 0.05
+
+quality_gate:                 # from indic-tts-mini-24k's ASR overlay
+  asr_judges:
+    - ai4bharat/indic-conformer-600m-multilingual
+    - openai/whisper-large-v3  # second judge for consensus failures
+  drop_if_cer_above: 0.25
+  drop_if_len_ratio_outside: [0.8, 1.25]
+  max_edge_silence_s: 0.4
+  min_speaker_cosine: 0.70     # ECAPA vs Kayal centroid
+  reject_reasons: [loop, truncation, max_frames, length_cap]
+  retries: 1
+
+listening_test:               # PRIMARY evaluation
+  listeners: 20
+  sentences: 40
+  systems: [student, maya2, indic_tiny_tts, mithi_tiny, kuyil_1.4m,
+            vachik_bhava_tamil, ninada_tamil]   # the two Tamil iSTFTNet systems
+  mode: blind_ab_with_mos
+  anchor: maya2                 # teacher reference
+  target: "no significant loss vs Paradee/Mithi; clear win vs Kuyil"
+
+eval:                         # GUARDRAILS only
+  # NEVER compare published CERs across benchmarks. Re-run every system on
+  # the same sentences with the same ASR.
+  asr_model: ai4bharat/indic-conformer-600m-multilingual
+  sets:
+    - flores200_ta_100
+    - heldout_studio_299
+    - heldout_project_500
+  primary: cer
+  cer_ignore_spaces: true
+  paired_bootstrap: 10000
+  ci: 0.95
+  max_cer_delta_vs_teacher: 0.015
+  max_cer_delta_vs_best_baseline: 0.005
+  speaker_model: speechbrain/spkrec-ecapa-voxceleb
+  min_speaker_similarity: 0.75
+  report_buckets: true
+  note: "UTMOS/NISQA are English-trained and missed Paradee's buzz; teacher-relative only"
+
+kuyil_role: [size_floor, cer_baseline, tamil_phone_rules, mfa_recipe]  # not a renderer

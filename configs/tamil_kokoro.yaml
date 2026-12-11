@@ -1,0 +1,123 @@
+# Primary TTS config: Paradee distillation of Kokoro-82M-Tamil.
+# See PLAN_KOKORO_TAMIL.md. Supersedes the teacher assumption in configs/tamil.yaml.
+
+teacher:
+  repo_id: ragunath-ravi/Kokoro-82M-Tamil
+  licence: apache-2.0
+  base_model: hexgrad/Kokoro-82M
+  weights: kokoro_tamil_kmodel.pth     # 327 MB fp32, 82M params
+  config: config.json                   # n_token 178, hidden_dim 512, style_dim 128
+  modules: [bert, bert_encoder, predictor, text_encoder, decoder]
+  sample_rate: 24000
+  dataset: ai4bharat/Rasa               # 30879 utt / 49.67 h Tamil, CC-BY-4.0
+  training: "kikiri-tts two-stage StyleTTS2: Stage1 acoustic+MAS 10ep (val 0.2093), Stage2 prosody/duration/F0 + WavLM SLM adversarial 10ep (val 0.3059, dur 0.464, F0 1.987)"
+  voices:
+    primary: ta_female                 # (510,1,256) Kokoro voicepack
+    secondary: ta_male                 # add only AFTER v1, with replay
+    format: "(510, 1, 256); ref[T-3] indexing works unchanged in Paradee"
+  published_eval: none                 # NO CER / MOS / listening test -> benchmark first
+
+compatibility_with_paradee:
+  architecture: identical              # no changes to student.py / student_decoder.py / vhead.py
+  vocab: 178 IPA tokens, unchanged     # no student embedding extension needed to train
+  voicepack: Kokoro format             # ref[T-3] works
+  intermediates: [dur, pred_dur, d, t_en, F0, N, audio]   # teacher's own, no forced aligner
+  cpu_render_required: true            # keep common.cpu_source_stft() + regen_audio.py, fixed seed
+  code_changes:
+    - "common.py: load_teacher() -> KModel(Tamil repo/config/weights), torch.load(ta_female.pt)"
+    - "common.py: SENTS -> 5 Tamil sentences with retroflex/geminate/vowel-length coverage"
+    - "gen_teacher.py: repo_id, ref, g2p -> espeak-ng ta + aliases, DEV -> cuda/cpu"
+    - "train_text.py: TD_REF -> Tamil voicepack"
+    - "export_paradee_v1_1.py: 1 voice (2 later)"
+
+frontend:
+  g2p_dev: "espeak-ng -v ta, preserve_punctuation=True, with_stress=True"
+  aliases_training: {"ɭ": "l", "ʉ": "u"}   # LOSSY: ள/ல merger, baked into teacher training
+  aliases_note: "These were applied in TRAINING preprocessing; editing only the student vocab does nothing"
+  frontend_option_A:
+    name: learned_g2p_same_pronunciation
+    note: "Paradee-style 0.76M ONNX G2P trained on espeak-ng ta output (400k Tamil words) + 3000-word exception lexicon + number pieces; keeps aliases; removes GPL-3.0 eSpeak from runtime"
+  frontend_option_B:
+    name: corrected_tamil_phones
+    note: "RE-FINE-TUNE teacher: extend n_token 178->180 with ɭ,ʉ; regenerate Rasa IPA; continue kikiri-tts Stage 2 a few epochs. Then student embedding 178->180 (~0 params). RECOMMENDED for 'very good'."
+    extra_phones: ["ɭ", "ʉ"]
+  runtime_espeak: false                 # GPL-3.0; do not ship
+  latin_runs: misaki_en_g2p
+  unicode: NFC
+  chunk_max_phonemes: 400
+  normalizer: latin-read-v1.4 or maya3-text-normaliser
+
+prompts:
+  n_total: 25000
+  holdout: 500
+  buckets:
+    plain: 0.45
+    long_words: 0.10
+    retroflex: 0.10
+    grantha: 0.05
+    numbers: 0.10
+    code_mix: 0.10
+    names: 0.05
+    short_turns: 0.05
+
+training:
+  fork: https://github.com/sahilmahendrakar/paradee/tree/main/training
+  text_steps: 8000
+  text_bs: 32
+  text_through_decoder: true
+  decoder_steps: 50000
+  decoder_gan: [5000, 5000]            # mel-weight 10 then 3
+  vhead_steps: 40000
+  vhead_gan_steps: 15000
+  head: v2                             # v1.1 head ONLY; v1.0 buzzy (1.3 dB vs 3.9 dB)
+  harm_weight: 2
+  mod_weight: 5
+  shard_size: 500
+  expected_shard_gb_per_24h: 6.9
+
+renderer:
+  teacher_decoder: kokoro_istftnet      # weakest of HiFi-GAN/iSTFTNet/Vocos on objective metrics
+  student_head: paradee_v1_1_harmonic  # 80 fps sines from F0 + shaped noise; phase correct by construction
+  buzz_reference_db: {kokoro: 3.1, paradee_v1_0: 1.3, paradee_v1_1: 3.9}
+  note: "Paradee head should sound CLEANER than the teacher's iSTFTNet -- matches your ear on Paradee English"
+  optional_ab_arms: [vocos_frozen, kokoro_istftnet]
+
+track_B_maya2_voice:
+  enabled: true                        # user's preferred voice
+  method: B1_transfer_from_track_A
+  steps:
+    - "Complete Track A -> well-initialised Tamil student"
+    - "Generate same prompt corpus with Maya 2 Kayal via scripts/02_gen_teacher.py (max_seats=1, fixed seed)"
+    - "Fine-tune decoder/v1.1 head on Maya 2 audio with spectrogram + GAN + harm/mod losses"
+    - "Optionally add train_text.py --through-decoder mel loss on Maya 2 audio to nudge prosody"
+  risk: "Kokoro-Tamil durations/F0 vs Maya 2 audio prosody mismatch; mitigate with low LR + through-decoder loss"
+  alternative: "B2: Maya 2 audio + forced alignment, with Kokoro-Tamil t_en/durations as auxiliary priors (PLAN.md Route D)"
+
+stage0_teacher_audit:
+  cer: {model: ai4bharat/indic-conformer-600m-multilingual, heldout: 500, max_delta_vs_maya2: 0.02}
+  listening: {listeners: 20, systems: [maya2, indic_tiny_tts_tamil, vachik, mithi_tiny, kuyil]}
+  probe: scripts/07_renderer_probe.py
+  minimal_pairs: ["ள/ல/ழ", "ண/ன", "ர/ற", "ற்ற/ண்ண/ல்ல", "அ/ஆ இ/ஈ எ/ஏ ஒ/ஓ", "ஜ ஸ ஷ ஹ", "ஃ"]
+
+eval:
+  primary: blind_ab_preference
+  cer_tool: scripts/04_eval.py
+  paired_bootstrap: 10000
+  note: "UTMOS/NISQA English-trained; teacher-relative only. Paradee 1.0 vs 1.1 had identical UTMOS but very different sound."
+
+target:
+  params: 7880000
+  int8_onnx_mb: 8.5
+  speed_1thread: 62
+  sample_rate: 24000
+  voices: 1
+  licence: apache-2.0
+
+licences:
+  kokoro_tamil: apache-2.0
+  kokoro_82m: apache-2.0
+  paradee: apache-2.0
+  rasa: cc-by-4.0
+  kikiri_tts: apache-2.0
+  maya2: apache-2.0              # Mimi CC-BY-4.0 attribution
+  espeak_ng: gpl-3.0             # training tool only, never ship

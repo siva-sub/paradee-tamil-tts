@@ -1,0 +1,16 @@
+Modal audit variant renders of AUDIT_SENTENCES[0], generated 2026-12-11.
+
+A_official.wav     official KModel.forward, no fuse, no STFT patch
+B_official_fuse.wav  official forward after remove_weight_norm fuse
+C_manual.wav         manual Paradee-style forward (09 script), no STFT patch
+D_manual_patch.wav   manual forward + CPU-canonical STFT patch
+
+All four were re-downloaded from volume paradee-tamil-data:/audit_variants
+AFTER the weight-remap loader fix (original0->weight_g). They have identical
+durations/statistics (3.85 s, RMS-variation CV 0.594, ZCR 0.056); waveforms
+differ only in the decoder's per-run excitation noise.
+
+NOTE: an earlier workspace copy of A_official.wav was a stale pre-fix render
+(static/noise) downloaded from /tmp before the loader fix. It has been
+replaced. The volume file audit_variants/E_strict_remap.wav is likewise a
+pre-fix diagnostic render (F0 ~5.7) -- do not use it.
