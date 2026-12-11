@@ -78,6 +78,8 @@ image = (
         "misaki[en]>=0.9.4",
         "onnx>=1.16",
         "onnxruntime>=1.18",
+        "transformers>=4.40",
+        "torchcodec",
     )
     .add_local_dir("scripts", remote_path="/app/scripts")
     .add_local_dir("configs", remote_path="/app/configs")
@@ -480,6 +482,247 @@ def audit_g2p() -> dict:
     return J(out)
 
 
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="L4", timeout=7200, memory=32768)
+def bench_compare(n_sentences: int = 100) -> dict:
+    """Head-to-head CER bench in the style of Indic Tiny TTS Tamil's card:
+    same FLORES sentences spoken by every system, one ASR judge, per-sentence
+    CER (spaces removed). Systems: ours (int8 ONNX), Indic Tiny TTS Tamil,
+    teacher Kokoro-82M-Tamil, MMS-TTS-Tamil. Writes /data/eval_bench/results.json.
+    Judge: IndicConformer-600M if loadable, else Whisper large-v3 (logged)."""
+    import importlib.util
+    import json as _json
+    import re as _re
+    import soundfile as sf
+    import torch
+
+    spec = importlib.util.spec_from_file_location("ae08", "/app/scripts/08_asr_eval.py")
+    ae = importlib.util.module_from_spec(spec); spec.loader.exec_module(ae)
+
+    out_dir = DATA / "eval_bench"; out_dir.mkdir(parents=True, exist_ok=True)
+    from datasets import load_dataset
+    ds = load_dataset("google/fleurs", "ta_in", split="test").select(range(n_sentences))
+    texts = [str(r["transcription"]).strip() for r in ds]
+    print(f"FLORES ta_in first {len(texts)} sentences; sample: {texts[0][:80]}", flush=True)
+    wavs = {name: [] for name in ("ours", "indic_tiny", "teacher", "mms")}
+    dev = "cuda"
+
+    # --- ours: exported int8 ONNX (CPU ort is fine and exactly the shipped artifact)
+    import types as _t
+    import onnxruntime as ort
+    spec09 = importlib.util.spec_from_file_location("g09", "/app/scripts/09_gen_teacher_kokoro_tamil.py")
+    g09 = importlib.util.module_from_spec(spec09); spec09.loader.exec_module(g09)
+    be = g09.make_g2p()
+    onnx_path = DATA / "outputs" / "paradee_v1.1" / "paradee_int8.onnx"
+    _cfg_path = next((DATA / "hf-cache" / "hub" / "models--ragunath-ravi--Kokoro-82M-Tamil" / "snapshots").glob("*/config.json"))
+    vocab = _json.loads(_cfg_path.read_text())["vocab"]
+    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    d = out_dir / "ours"; d.mkdir(exist_ok=True)
+    import numpy as _np
+    for i, text in enumerate(texts):
+        ps = g09.tamil_to_ipa(text, be)
+        ids = _np.array([[0, *[vocab[c] for c in ps if c in vocab], 0]], dtype=_np.int64)
+        wav = sess.run(None, {"input_ids": ids, "speed": _np.ones(1, _np.float32)})[0][0]
+        f = d / f"{i:03d}.wav"; sf.write(str(f), wav, 24000); wavs["ours"].append(str(f))
+    print("ours done", flush=True)
+
+    # --- Indic Tiny TTS Tamil (their released package, female voice = their default)
+    from huggingface_hub import snapshot_download
+    import sys as _sys
+    folder = snapshot_download("sulabhkatiyar/indic-tiny-tts-tamil", ignore_patterns=["onnx/*"])
+    _sys.path.insert(0, folder)
+    from indic_tiny_tts import TinyTTS
+    tts = TinyTTS.from_pretrained(folder, device=dev)
+    d = out_dir / "indic_tiny"; d.mkdir(exist_ok=True)
+    for i, text in enumerate(texts):
+        wav = tts.synthesize(text, voice="female", seed=0)
+        f = d / f"{i:03d}.wav"; tts.save_wav(wav, str(f)); wavs["indic_tiny"].append(str(f))
+    print("indic_tiny done", flush=True)
+    del tts
+
+    # --- teacher: Kokoro-82M-Tamil via fixed loader, official forward
+    class _A:
+        repo_id = "ragunath-ravi/Kokoro-82M-Tamil"; config = None; model = None; voice = "ta_female"
+    model = g09.load_model(_A(), torch.device(dev))
+    pack = g09.load_voice(_A(), torch.device(dev))
+    d = out_dir / "teacher"; d.mkdir(exist_ok=True)
+    with torch.no_grad():
+        for i, text in enumerate(texts):
+            ps = g09.tamil_to_ipa(text, be)
+            T = len([c for c in ps if c in model.vocab]) + 2
+            wav = model.forward(ps, pack[min(T-3, 509)].to(dev)).cpu().numpy()
+            f = d / f"{i:03d}.wav"; sf.write(str(f), wav, 24000); wavs["teacher"].append(str(f))
+    print("teacher done", flush=True)
+    del model, pack; torch.cuda.empty_cache()
+
+    # --- MMS TTS Tamil (external anchor, same as his chart)
+    from transformers import pipeline
+    mms = pipeline("text-to-speech", model="facebook/mms-tts-tam", device=0)
+    d = out_dir / "mms"; d.mkdir(exist_ok=True)
+    for i, text in enumerate(texts):
+        out = mms(text)
+        f = d / f"{i:03d}.wav"; sf.write(str(f), _np.asarray(out["audio"], dtype=_np.float32), out["sampling_rate"]); wavs["mms"].append(str(f))
+    print("mms done", flush=True)
+    del mms
+
+    # --- ASR judge
+    judge_name = "ai4bharat/indic-conformer-600m-multilingual"
+    try:
+        from transformers import pipeline as _pl
+        asr = _pl("automatic-speech-recognition", model=judge_name, device=0)
+        _ = asr(wavs["ours"][0])
+        print(f"judge: {judge_name}", flush=True)
+    except Exception as e:
+        judge_name = "openai/whisper-large-v3"
+        print(f"IndicConformer load failed ({e}); falling back to {judge_name}", flush=True)
+        from transformers import pipeline as _pl
+        asr = _pl("automatic-speech-recognition", model=judge_name, device=0)
+
+    results = {"judge": judge_name, "sentences": texts, "systems": {}}
+    for name, paths in wavs.items():
+        hyps, cers = [], []
+        for text, f in zip(texts, paths):
+            try:
+                r = asr(f, generate_kwargs={"language": "tamil", "task": "transcribe"})
+            except Exception:
+                r = asr(f)
+            hyp = r["text"] if isinstance(r, dict) else r
+            hyps.append(hyp); cers.append(ae.cer(text, hyp))
+        results["systems"][name] = {"hyps": hyps, "cer": cers, "mean_cer_pct": round(100 * float(_np.mean(cers)), 2)}
+        print(f"{name}: CER {results['systems'][name]['mean_cer_pct']}%", flush=True)
+    (out_dir / "results.json").write_text(_json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+    commit_vol()
+    return J({"judge": judge_name, "cer_pct": {k: v["mean_cer_pct"] for k, v in results["systems"].items()}})
+
+
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="L4", timeout=7200, memory=32768,
+              secrets=[modal.Secret.from_name("hf-token"),
+                       modal.Secret.from_name("huggingface")])
+def bench_judge(n_sentences: int = 100) -> dict:
+    """Re-score existing /data/eval_bench WAVs with IndicConformer-600M
+    (the judge used in Indic Tiny TTS's chart). Account access is gated, so
+    this needs an HF token secret (hf-token / huggingface); env var NAMES
+    present are logged, values never printed."""
+    import importlib.util
+    import json as _json
+    import os
+    import numpy as _np
+    import torch
+
+    present = sorted(k for k in os.environ
+                     if any(w in k.upper() for w in ("HF_", "HUGGING", "TOKEN")) and k not in ENV)
+    print("token-like env vars present:", present, flush=True)
+    token = None
+    for k in ("HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HF_HUB_TOKEN", "HUGGING_FACE_HUB_TOKEN", "TOKEN"):
+        if os.environ.get(k):
+            token = os.environ[k].strip(); print(f"using token from env {k}", flush=True); break
+    if token:
+        os.environ["HF_TOKEN"] = token
+
+    spec = importlib.util.spec_from_file_location("ae08", "/app/scripts/08_asr_eval.py")
+    ae = importlib.util.module_from_spec(spec); spec.loader.exec_module(ae)
+    from datasets import load_dataset
+    ds = load_dataset("google/fleurs", "ta_in", split="test").select(range(n_sentences))
+    texts = [str(r["transcription"]).strip() for r in ds]
+    # Direct AutoModel per the repo README: pipeline() cannot resolve this
+    # repo's custom config class. Usage: model(wav_1ch_16khz, "ta", "ctc").
+    import torchaudio
+    from transformers import AutoModel
+    model = AutoModel.from_pretrained(
+        "ai4bharat/indic-conformer-600m-multilingual",
+        trust_remote_code=True, token=token).to("cuda").eval()
+    resampler_cache = {}
+
+    def transcribe(path) -> str:
+        wav, sr = torchaudio.load(str(path))
+        wav = wav.mean(dim=0, keepdim=True)
+        if sr != 16000:
+            if sr not in resampler_cache:
+                resampler_cache[sr] = torchaudio.transforms.Resample(sr, 16000)
+            wav = resampler_cache[sr](wav)
+        with torch.no_grad():
+            out = model(wav.to("cuda"), "ta", "ctc")
+        if isinstance(out, (list, tuple)):
+            out = out[0] if out else ""
+        return str(out)
+
+    results = {"judge": "ai4bharat/indic-conformer-600m-multilingual (AutoModel, CTC)", "sentences": texts, "systems": {}}
+    for name in ("ours", "indic_tiny", "teacher", "mms"):
+        hyps, cers = [], []
+        for i, text in enumerate(texts):
+            f = DATA / "eval_bench" / name / f"{i:03d}.wav"
+            hyp = transcribe(f)
+            hyps.append(hyp); cers.append(ae.cer(text, hyp))
+        results["systems"][name] = {"hyps": hyps, "cer": cers,
+                                    "mean_cer_pct": round(100 * float(_np.mean(cers)), 2)}
+        print(f"{name}: IndicConformer CER {results['systems'][name]['mean_cer_pct']}%", flush=True)
+    out = DATA / "eval_bench" / "results_indicconformer.json"
+    out.write_text(_json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+    commit_vol()
+    return J({"judge": results["judge"],
+              "cer_pct": {k: v["mean_cer_pct"] for k, v in results["systems"].items()}})
+
+
+
+
+# Maya 2 (separate pinned image: torch 2.8.0+cu128 per upstream engine)
+maya_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("git", "ffmpeg", "libsndfile1")
+    .pip_install("torch==2.8.0", "torchaudio==2.8.0", index_url="https://download.pytorch.org/whl/cu128")
+    # Exact pins from maya2-native pyproject (transformers 5.6.2 RoPE API is load-bearing)
+    .pip_install("transformers==5.6.2", "speechbrain==1.1.2", "soundfile>=0.12",
+                 "numpy>=2.0", "scipy>=1.13", "huggingface_hub>=1.0", "safetensors>=0.6",
+                 "tokenizers>=0.22,<0.23", "pyyaml>=6.0")
+    .add_local_dir("scripts", remote_path="/app/scripts")
+    .add_local_dir("configs", remote_path="/app/configs")
+    .add_local_dir("modal_support", remote_path="/app/modal_support")
+)
+
+
+@app.function(image=maya_image, volumes={"/data": data_vol}, env=ENV, gpu="L4", timeout=3600, memory=32768)
+def maya_poc() -> dict:
+    """Prove Maya 2 Native generation works in this Modal image (Kayal + Siddhant)."""
+    import sys as _sys
+
+    repo = DATA / "maya2-native"
+    if not (repo / "maya3").exists():
+        run_cmd(["git", "clone", "--depth", "1", "https://github.com/MayaResearch/maya2-native", str(repo)])
+    run_cmd([_sys.executable, "-m", "pip", "install", "-q", "--no-deps", "-e", str(repo)])
+    _sys.path.insert(0, str(repo))
+    import numpy as _np
+    import soundfile as _sf
+    import torch as _torch
+    from maya3 import Maya3TTS
+
+    tests = [("Kayal", "ta", "வணக்கம், இது மாயா குரல் சோதனை."),
+             ("Kayal", "ta", AUDIT_SENTENCES[2]),
+             ("Siddhant", "ta", "வணக்கம், இது மாயா ஆண் குரல் சோதனை.")]
+    tts = Maya3TTS.from_pretrained("maya-research/maya2-native", max_seats=1)
+    out_dir = DATA / "maya_poc"; out_dir.mkdir(parents=True, exist_ok=True)
+    results = {}
+    try:
+        for i, (voice, lang, text) in enumerate(tests):
+            wav, info = tts.generate(text, lang=lang, voice=voice, normalize=True, seed=123 + i, return_info=True)
+            wav = _np.asarray(wav, dtype=_np.float32)
+            fname = f"{voice}_{i}.wav"
+            _sf.write(str(out_dir / fname), wav, 24000, subtype="PCM_16")
+            seg = int(0.2 * 24000)
+            rms = [float(_np.sqrt(_np.mean(wav[j:j+seg] ** 2))) for j in range(0, max(len(wav)-seg, 1), seg)]
+            results[fname] = {"voice": voice, "text": text, "seconds": round(len(wav)/24000, 2),
+                              "rms_cv": round(float(_np.std(rms)/max(_np.mean(rms), 1e-9)), 3),
+                              "peak": round(float(_np.max(_np.abs(wav))), 3),
+                              "reason": str(info.get("reason")) if isinstance(info, dict) else str(info)}
+            print(fname, results[fname], flush=True)
+    finally:
+        tts.close()
+    commit_vol()
+    return J(results)
+
+
 # ---------------------------------------------------------------- corpus
 @app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=3600)
 def build_prompts(n: int = 25000) -> dict:
@@ -489,11 +732,12 @@ def build_prompts(n: int = 25000) -> dict:
 
 
 @app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="L4", timeout=21600)
-def gen_teacher(voice: str = "ta_female", limit: int = 0, shard_size: int = 500, n: int = 25000) -> dict:
+def gen_teacher(voice: str = "ta_female", limit: int = 0, shard_size: int = 500, n: int = 25000,
+                teacher_dir: str = "/data/teacher") -> dict:
     run_build_prompts(n)
     cmd = [sys.executable, "/app/scripts/09_gen_teacher_kokoro_tamil.py",
            "--prompts", str(DATA / "prompts" / "train.jsonl"),
-           "--out-dir", str(DATA / "teacher"), "--voice", voice,
+           "--out-dir", str(teacher_dir), "--voice", voice,
            "--device", "cuda", "--shard-size", str(shard_size)]
     if limit > 0:
         cmd += ["--limit", str(limit)]
@@ -553,15 +797,16 @@ def check_shards(n_rows: int = 20) -> dict:
 
 
 @app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="L4", timeout=7200, memory=32768)
-def regen_gpu(shard_start: int = 0, shard_end: int = 0) -> dict:
+def regen_gpu(shard_start: int = 0, shard_end: int = 0, teacher_dir: str = "/data/teacher") -> dict:
     """GPU re-render of a shard range (scripts/11_regen_gpu.py).
     shard_end == 0 means: only report the shard count (entrypoint warm-up)."""
     training = ensure_paradee()
-    shards = sorted((DATA / "teacher" / "shards").glob("shard_*.pt"))
+    shards = sorted((Path(teacher_dir) / "shards").glob("shard_*.pt"))
     if shard_end == 0:
         return J({"shards": len(shards), "range": [shard_start, shard_start]})
     run_cmd([sys.executable, "/app/scripts/11_regen_gpu.py",
-             "--start", str(shard_start), "--end", str(shard_end), "--device", "cuda"], cwd=training)
+             "--start", str(shard_start), "--end", str(shard_end), "--device", "cuda",
+             "--teacher-dir", f"{teacher_dir}/shards"], cwd=training)
     commit_vol()
     return J({"range": [shard_start, shard_end]})
 
@@ -592,9 +837,162 @@ def normalize_shards() -> dict:
     return J({"shards": len(shards)})
 
 
+
+
+# ---------------------------------------------------------------- multi-voice (Paradee 1.2 recipe)
+def ensure_paradee_mv() -> Path:
+    """Clone (once) + standard patch + MV patches + link combined shards.
+    Link-idempotent: if data/teacher already points at teacher_mv it is left
+    untouched, so parallel MV containers cannot flip each other's data."""
+    if not (PARADEE_DIR / ".git").exists():
+        WORK.mkdir(parents=True, exist_ok=True)
+        run_cmd(["git", "clone", "--depth", "1", PARADEE_REPO, str(PARADEE_DIR)])
+    run_cmd([sys.executable, "/app/modal_support/patch_paradee.py", str(PARADEE_DIR)])
+    run_cmd([sys.executable, "/app/modal_support/patch_paradee_mv.py", str(PARADEE_DIR)])
+    training = TRAINING
+    (training / "data").mkdir(parents=True, exist_ok=True)
+    (training / "checkpoints").mkdir(parents=True, exist_ok=True)
+    (training / "models").mkdir(parents=True, exist_ok=True)
+    link = training / "data" / "teacher"
+    target = DATA / "teacher_mv" / "shards"
+    target.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink() and link.resolve() == target.resolve():
+        pass  # already correct: do not touch (parallel safety)
+    elif link.is_symlink():
+        link.unlink()
+        link.symlink_to(target, target_is_directory=True)
+    elif link.exists():
+        raise RuntimeError(f"{link} exists and is not a symlink; refusing to replace")
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    return training
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=3600, memory=32768)
+def tag_voice(dir_path: str, voice_idx: int) -> dict:
+    """Set r["voice"]=voice_idx on every row of every shard in dir_path (atomic)."""
+    import os
+    import torch
+
+    shards = sorted(Path(dir_path).glob("shard_*.pt"))
+    for path in shards:
+        rows = torch.load(path, map_location="cpu")
+        for r in rows:
+            r["voice"] = int(voice_idx)
+        tmp = str(path) + ".tmp"
+        torch.save(rows, tmp)
+        os.replace(tmp, path)
+    commit_vol()
+    return J({"dir": dir_path, "voice": voice_idx, "shards": len(shards)})
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=600)
+def prepare_mv_data() -> dict:
+    """Symlink female (voice 0, untagged -> default 0) + male (voice 1, tagged)
+    shards into /data/teacher_mv/shards as shard_0000..N in order."""
+    import os
+
+    dst = DATA / "teacher_mv" / "shards"
+    dst.mkdir(parents=True, exist_ok=True)
+    for old in dst.glob("shard_*.pt"):
+        old.unlink()
+    f = sorted((DATA / "teacher" / "shards").glob("shard_*.pt"))
+    m = sorted((DATA / "teacher_male" / "shards").glob("shard_*.pt"))
+    if not f or not m:
+        raise RuntimeError(f"missing shards: female={len(f)} male={len(m)}")
+    for i, src in enumerate(f):
+        (dst / f"shard_{i:04d}.pt").symlink_to(Path(os.path.relpath(src, dst)))
+    for i, src in enumerate(m):
+        (dst / f"shard_{len(f)+i:04d}.pt").symlink_to(Path(os.path.relpath(src, dst)))
+    commit_vol()
+    return J({"female_shards": len(f), "male_shards": len(m), "total": len(f) + len(m)})
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="A10G", timeout=43200, memory=32768)
+def train_text_mv(steps: int = 8000, bs: int = 32) -> dict:
+    training = ensure_paradee_mv()
+    if steps <= 0:
+        steps = 8000
+    return _train("train_text_mv", mv=True, cmd=
+                  ["scripts/train_text.py", "s+mlp", "--steps", str(steps), "--bs", str(bs),
+                   "--device", "cuda", "--n-voices", "2",
+                   "--init-from", "checkpoints/text_s+mlp/last.pt", "--tag", "_mv"])
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="A10G", timeout=43200, memory=32768)
+def train_vhead_mv(steps: int = 30000, bs: int = 16) -> dict:
+    training = ensure_paradee_mv()
+    if steps <= 0:
+        steps = 30000
+    return _train("train_vhead_mv", mv=True, cmd=
+                  ["scripts/train_vhead.py", "--head", "v2", "--fine-stft",
+                   "--harm-weight", "2", "--mod-weight", "5", "--shards", "999",
+                   "--n-voices", "2", "--steps", str(steps), "--bs", str(bs),
+                   "--eval-every", "10000", "--init-from", "checkpoints/vh2_fullgan/last.pt",
+                   "--tag", "2_mv_full", "--device", "cuda"])
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, gpu="A10G", timeout=43200, memory=32768)
+def train_vhead_gan_mv(steps: int = 10000, bs: int = 8) -> dict:
+    training = ensure_paradee_mv()
+    if steps <= 0:
+        steps = 10000
+    return _train("train_vhead_gan_mv", mv=True, cmd=
+                  ["scripts/train_vhead.py", "--head", "v2", "--fine-stft",
+                   "--harm-weight", "2", "--mod-weight", "5", "--shards", "999",
+                   "--n-voices", "2", "--gan", "--mel-weight", "3", "--bs", str(bs),
+                   "--init-from", "checkpoints/vh2_mv_full/last.pt", "--steps", str(steps),
+                   "--tag", "2_mv_fullgan", "--device", "cuda"])
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=3600, memory=16384)
+def export_mv() -> dict:
+    training = ensure_paradee_mv()
+    import json as _json
+    import shutil
+    import torch
+
+    dec = training / "checkpoints" / "vh2_mv_fullgan" / "last.pt"
+    txt = training / "checkpoints" / "text_s+mlp_mv" / "last.pt"
+    for q in (dec, txt):
+        if not q.exists():
+            raise RuntimeError(f"missing checkpoint {q} -- run MV training stages first")
+    held_rows = torch.load(DATA / "teacher_mv" / "shards" / "shard_0000.pt", map_location="cpu")[:4]
+    held_path = training / "data" / "heldout_200.jsonl"
+    held_path.write_text(
+        chr(10).join(_json.dumps({"phonemes": r["ps"], "text": r["text"]}, ensure_ascii=False) for r in held_rows) + chr(10),
+        encoding="utf-8")
+    cfg = next((DATA / "hf-cache" / "hub" / "models--ragunath-ravi--Kokoro-82M-Tamil" / "snapshots").glob("*/config.json"))
+    run_cmd([sys.executable, "scripts/export_paradee_v1_2.py", str(dec),
+             "--text", str(txt), "--config", str(cfg),
+             "--voices", "ta_female,ta_male", "--out", "models/paradee_v1.2mv"], cwd=training)
+    out = DATA / "outputs" / "paradee_v1.2mv"
+    out.mkdir(parents=True, exist_ok=True)
+    for f in (training / "models" / "paradee_v1.2mv").glob("*"):
+        if f.is_file():
+            shutil.copy2(f, out / f.name)
+    commit_vol()
+    return J(list_dir(out, "exported MV ONNX (voice input; download with: modal volume get paradee-tamil-data outputs/paradee_v1.2mv ./out)"))
+
+
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=600)
+def warm_mv() -> dict:
+    """Serial warm-up: clone/patch/link once so parallel MV trainers race nothing."""
+    training = ensure_paradee_mv()
+    link = training / "data" / "teacher"
+    n = len(list(link.glob("shard_*.pt")))
+    commit_vol()
+    return J({"link": str(link.resolve()), "shards_visible": n})
+
 # ---------------------------------------------------------------- Paradee training (resumable)
-def _train(stage: str, cmd: list[str]) -> dict:
-    training = ensure_paradee()
+def _train(stage: str, cmd: list[str], mv: bool = False) -> dict:
+    training = ensure_paradee_mv() if mv else ensure_paradee()
+    if mv:
+        _n = len(list((training / "data" / "teacher").glob("shard_*.pt")))
+        print(f"{stage}: MV teacher shards visible: {_n}", flush=True)
+        assert _n >= 40, f"expected >=40 combined shards, found {_n} -- refusing to train on a single voice"
     shards = sorted((DATA / "teacher" / "shards").glob("shard_*.pt"))
     if not shards:
         raise RuntimeError("no teacher shards in /data/teacher/shards -- run --stage gen_teacher first")
@@ -692,7 +1090,7 @@ def export_onnx() -> dict:
 @app.local_entrypoint()
 def main(stage: str = "smoke", voice: str = "ta_female", limit: int = 0,
          n: int = 25000, steps: int = 0, bs: int = 0, shard_size: int = 500,
-         through_decoder: bool = False, workers: int = 4) -> None:
+         through_decoder: bool = False, workers: int = 4, teacher_dir: str = "/data/teacher") -> None:
     """Dispatch one stage. Examples:
         modal run modal_app.py --stage smoke
         modal run modal_app.py --stage gen_teacher --limit 500
@@ -709,18 +1107,38 @@ def main(stage: str = "smoke", voice: str = "ta_female", limit: int = 0,
         print(audit_checkpoint.remote(voice=voice))
     elif stage == "audit_g2p":
         print(audit_g2p.remote())
+    elif stage == "bench_compare":
+        print(bench_compare.remote(n_sentences=n or 100))
+    elif stage == "bench_judge":
+        print(bench_judge.remote(n_sentences=n or 100))
+    elif stage == "tag_male":
+        print(tag_voice.remote("/data/teacher_male/shards", 1))
+    elif stage == "prepare_mv":
+        print(prepare_mv_data.remote())
+    elif stage == "train_text_mv":
+        print(train_text_mv.remote(steps=steps, bs=bs or 32))
+    elif stage == "train_vhead_mv":
+        print(train_vhead_mv.remote(steps=steps, bs=bs or 16))
+    elif stage == "train_vhead_gan_mv":
+        print(train_vhead_gan_mv.remote(steps=steps, bs=bs or 8))
+    elif stage == "export_mv":
+        print(export_mv.remote())
+    elif stage == "maya_poc":
+        print(maya_poc.remote())
+    elif stage == "warm_mv":
+        print(warm_mv.remote())
     elif stage == "build_prompts":
         print(build_prompts.remote(n=n))
     elif stage == "gen_teacher":
-        print(gen_teacher.remote(voice=voice, limit=limit, shard_size=shard_size, n=n))
+        print(gen_teacher.remote(voice=voice, limit=limit, shard_size=shard_size, n=n, teacher_dir=teacher_dir))
     elif stage == "regen":
         print(regen_audio.remote())
     elif stage == "regen_gpu":
-        total = json.loads(regen_gpu.remote(0, 0))["shards"]
+        total = json.loads(regen_gpu.remote(0, 0, teacher_dir=teacher_dir))["shards"]
         w = max(1, min(workers, total))
         bounds = [round(i * total / w) for i in range(w + 1)]
         print(f"regen_gpu: {total} shards across {w} GPU workers, ranges {list(zip(bounds[:-1], bounds[1:]))}", flush=True)
-        calls = [regen_gpu.spawn(bounds[i], bounds[i + 1]) for i in range(w)]
+        calls = [regen_gpu.spawn(bounds[i], bounds[i + 1], teacher_dir=teacher_dir) for i in range(w)]
         for c in calls:
             print(c.get(), flush=True)
     elif stage == "normalize_shards":

@@ -82,6 +82,8 @@ timeout just means re-running the same stage. Details:
 
 Full resumable training checkpoints with optimizer state (**542 MB**, 16 `.pt` files) are on Hugging Face under [`checkpoints_full/`](https://huggingface.co/sivasub987/paradee-tamil-tts/tree/main/checkpoints_full) — drop them into `training/checkpoints/<stage>/last.pt` to resume any stage.
 
+**Multi-voice release (v2):** `paradee_tamil_mv_int8.onnx` on HF adds `ta_male` second voice (Paradee 1.2-style style tables, `voice` input 0=female/1=male, same 8.49 MB) with clean + full checkpoints under `checkpoints_full_mv/`. Maya 2 voices (Kayal + male) are the planned next rows (generation POC validated on Modal; see `samples/maya_poc/`).
+
 ## Final model (11 Dec 2026)
 
 Full Paradee schedule executed on Modal from [Kokoro-82M-Tamil](https://huggingface.co/ragunath-ravi/Kokoro-82M-Tamil):

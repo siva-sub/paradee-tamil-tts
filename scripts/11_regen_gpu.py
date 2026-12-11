@@ -43,6 +43,7 @@ def main() -> None:
     ap.add_argument("--start", type=int, default=0, help="first shard index")
     ap.add_argument("--end", type=int, default=10**9, help="last shard index (exclusive)")
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--teacher-dir", default="data/teacher", help="dir containing shard_*.pt (default: Paradee linked dir)")
     ap.add_argument("--force", action="store_true", help="re-render even if audio_cpu already set")
     args = ap.parse_args()
 
@@ -53,7 +54,7 @@ def main() -> None:
     pipe, m, _ = load_teacher(device=DEV, fuse=False)
     cpu_source_stft(m.decoder)
     ref = pipe.load_voice("ta_female")
-    shards = sorted(glob.glob("data/teacher/shard_*.pt"))[args.start:args.end]
+    shards = sorted(glob.glob(f"{args.teacher_dir}/shard_*.pt"))[args.start:args.end]
     print(f"regen_gpu: {len(shards)} shards on {DEV}", flush=True)
 
     t0 = time.time()
