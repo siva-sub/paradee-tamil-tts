@@ -96,3 +96,14 @@ inputs `input_ids` (178-token IPA ids, 0-padded) + `speed`, output 24 kHz
 waveform. Head-check vs PyTorch 1.9e-07. Probe vs teacher on held-out clips:
 periodicity 0.77 vs 0.74, HNR 2.06 vs 1.84 dB. Analysis and adaptation map:
 [PARADEE_ANALYSIS.md](PARADEE_ANALYSIS.md).
+
+## Citation
+
+```bibtex
+@misc{paradee_tamil_2026,
+  title  = {Paradee Tamil: Distilling Kokoro-82M-Tamil into a 7.88M-Parameter Tamil TTS},
+  author = {Sivasubramanian Ramanathan},
+  year   = {2026},
+  url    = {https://huggingface.co/sivasub987/paradee-tamil-tts}
+}
+```
