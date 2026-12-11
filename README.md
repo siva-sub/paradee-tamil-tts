@@ -69,6 +69,22 @@ training stage resumes from `checkpoints/<run>/last.pt` on the volume, so a
 timeout just means re-running the same stage. Details:
 [PLAN_KOKORO_TAMIL.md §8b](PLAN_KOKORO_TAMIL.md#8b-running-it-on-modal-scaffolded-2026-12-11).
 
+## 🔊 Voice samples
+
+Same held-out sentence in all four student voices
+(`paradee_tamil_mv4_int8.onnx`), plus teacher references:
+
+- [ta_female (0) — student](samples/voices/ta_female_student.wav) ·
+  [teacher](samples/voices/ta_female_teacher.wav)
+- [ta_male (1) — student](samples/voices/ta_male_student.wav) ·
+  [teacher](samples/voices/ta_male_teacher.wav)
+- [maya_kayal (2) — student](samples/voices/maya_kayal_student.wav) ·
+  [teacher](samples/voices/maya_kayal_teacher.wav)
+- [maya_siddhant (3) — student](samples/voices/maya_siddhant_student.wav) ·
+  [teacher](samples/voices/maya_siddhant_teacher.wav)
+
+Playable embeds are on the [HF model card](https://huggingface.co/sivasub987/paradee-tamil-tts#-voice-samples).
+
 ## Published (11 Dec 2026)
 
 - **Hugging Face (model + weights + training code):**
