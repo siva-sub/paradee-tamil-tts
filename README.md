@@ -80,7 +80,7 @@ timeout just means re-running the same stage. Details:
   — Modal app, local training scripts 01–11, configs, [PARADEE_ANALYSIS.md](PARADEE_ANALYSIS.md),
   [NOTICE](https://github.com/siva-sub/paradee-tamil-tts/blob/main/NOTICE) with thanks to every upstream project.
 
-Full resumable training checkpoints with optimizer state (**518 MB**, 16 `.pt` files) are on Hugging Face under [`checkpoints_full/`](https://huggingface.co/sivasub987/paradee-tamil-tts/tree/main/checkpoints_full) — drop them into `training/checkpoints/<stage>/last.pt` to resume any stage.
+Full resumable training checkpoints with optimizer state (**542 MB**, 16 `.pt` files) are on Hugging Face under [`checkpoints_full/`](https://huggingface.co/sivasub987/paradee-tamil-tts/tree/main/checkpoints_full) — drop them into `training/checkpoints/<stage>/last.pt` to resume any stage.
 
 ## Final model (11 Dec 2026)
 
