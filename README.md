@@ -39,8 +39,9 @@ Design rules that still hold:
 3. **Fix `ɭ → l` / `ʉ → u`** — those aliases were used in *training*, so editing
    only the student vocab does nothing; either ship a learned Apache-clean G2P
    with the same aliases, or re-fine-tune the teacher with an extended vocab.
-4. **Maya 2 is still the preferred voice** — Track A (exact Paradee port, Rasa
-   voices) first, then Track B transfers the decoder to Maya 2 audio.
+4. **Maya 2 voices withdrawn** — a pseudo-intermediate distillation attempt
+   (Kayal + Siddhant as rows 2–3) produced unrecognizable audio and was
+   reverted; the current release is the 2-voice Kokoro model.
 5. **Published CERs are not comparable** across model cards. Re-run everything
    on one held-out set with one ASR, plus a blind listening test.
 
@@ -72,16 +73,12 @@ timeout just means re-running the same stage. Details:
 ## 🔊 Voice samples
 
 Same held-out sentence in all four student voices
-(`paradee_tamil_mv4_int8.onnx`), plus teacher references:
+(`paradee_tamil_mv_int8.onnx`), plus teacher references:
 
 - [ta_female (0) — student](samples/voices/ta_female_student.wav) ·
   [teacher](samples/voices/ta_female_teacher.wav)
 - [ta_male (1) — student](samples/voices/ta_male_student.wav) ·
   [teacher](samples/voices/ta_male_teacher.wav)
-- [maya_kayal (2) — student](samples/voices/maya_kayal_student.wav) ·
-  [teacher](samples/voices/maya_kayal_teacher.wav)
-- [maya_siddhant (3) — student](samples/voices/maya_siddhant_student.wav) ·
-  [teacher](samples/voices/maya_siddhant_teacher.wav)
 
 Playable embeds are on the [HF model card](https://huggingface.co/sivasub987/paradee-tamil-tts#-voice-samples).
 
@@ -97,8 +94,6 @@ Playable embeds are on the [HF model card](https://huggingface.co/sivasub987/par
   [NOTICE](https://github.com/siva-sub/paradee-tamil-tts/blob/main/NOTICE) with thanks to every upstream project.
 
 Full resumable training checkpoints with optimizer state (**542 MB**, 16 `.pt` files) are on Hugging Face under [`checkpoints_full/`](https://huggingface.co/sivasub987/paradee-tamil-tts/tree/main/checkpoints_full) — drop them into `training/checkpoints/<stage>/last.pt` to resume any stage.
-
-**Four-voice release (v3):** `paradee_tamil_mv4_int8.onnx` on HF adds Maya 2 voices `maya_kayal` (2) and `maya_siddhant` (3) via pseudo-intermediate distillation — same 8.49 MB, `voice` 0–3. Full MV4 checkpoints in `checkpoints_full_mv4/`.
 
 **Multi-voice release (v2):** `paradee_tamil_mv_int8.onnx` on HF adds `ta_male` second voice (Paradee 1.2-style style tables, `voice` input 0=female/1=male, same 8.49 MB) with clean + full checkpoints under `checkpoints_full_mv/`. Maya 2 voices (Kayal + male) are the planned next rows (generation POC validated on Modal; see `samples/maya_poc/`).
 
