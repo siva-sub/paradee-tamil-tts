@@ -72,25 +72,32 @@ timeout just means re-running the same stage. Details:
 
 ## 🔊 Voice samples
 
-Held-out sentences in all four student voices (current corrected release),
-with teacher references:
+**Demo sentences** (clean Tamil, no English/numbers — exercising ழ ல ள ண ந), all four voices:
 
-- Sentence 1 “மிகச் சிரமமான சாகசக் காட்சிகளில்கூட துணை நடிகர்களைப் பயன்படுத்தாமல் சொந்தமாகவே நடித்தார்.”
+“அழகான தமிழ் மொழியின் வளத்தைக் கண்டு பலர் வியந்து மகிழ்ந்தனர்.”
+
+![ta_female demo1](samples/demo/ta_female_demo1.wav)
+![ta_male demo1](samples/demo/ta_male_demo1.wav)
+![maya_kayal demo1](samples/demo/maya_kayal_demo1.wav)
+![maya_siddhant demo1](samples/demo/maya_siddhant_demo1.wav)
+
+“பள்ளி மாணவர்கள் பழம் பகிர்ந்து அளவளாவினர்.”
+
+![ta_female demo2](samples/demo/ta_female_demo2.wav)
+![ta_male demo2](samples/demo/ta_male_demo2.wav)
+![maya_kayal demo2](samples/demo/maya_kayal_demo2.wav)
+![maya_siddhant demo2](samples/demo/maya_siddhant_demo2.wav)
+
+**Held-out sentences** (student + teacher):
+
+- “மிகச் சிரமமான சாகசக் காட்சிகளில்கூட துணை நடிகர்களைப் பயன்படுத்தாமல் சொந்தமாகவே நடித்தார்.”
   - [ta_female student](samples/voices/ta_female_student.wav) · [teacher](samples/voices/ta_female_teacher.wav)
   - [ta_male student](samples/voices/ta_male_student.wav) · [teacher](samples/voices/ta_male_teacher.wav)
   - [maya_kayal student](samples/voices/maya_kayal_student.wav) · [teacher](samples/voices/maya_kayal_teacher.wav)
   - [maya_siddhant student](samples/voices/maya_siddhant_student.wav) · [teacher](samples/voices/maya_siddhant_teacher.wav)
-- Sentence 2 “பி.எச்.பி திறந்த மூல நிரல் மொழியாகும்.”
-  - [ta_female student](samples/voices/ta_female_student_2.wav) · [teacher](samples/voices/ta_female_teacher_2.wav)
-  - [ta_male student](samples/voices/ta_male_student_2.wav) · [teacher](samples/voices/ta_male_teacher_2.wav)
-  - [maya_kayal student](samples/voices/maya_kayal_student_2.wav) · [teacher](samples/voices/maya_kayal_teacher_2.wav)
-  - [maya_siddhant student](samples/voices/maya_siddhant_student_2.wav) · [teacher](samples/voices/maya_siddhant_teacher_2.wav)
-- Sentence 3 “West , ஆகத்து 9, 1915 - நவம்பர் 2, 1998) ஓர் அமெரிக்க வான்நிலவியலாளர் ஆவார்.”
-  - [ta_female student](samples/voices/ta_female_student_3.wav) · [teacher](samples/voices/ta_female_teacher_3.wav)
-  - [ta_male student](samples/voices/ta_male_student_3.wav) · [teacher](samples/voices/ta_male_teacher_3.wav)
-- Sentence 4 “1996-2003 ஆம் ஆண்டின் காலகட்டத்தில் 51 சதவீதம் உயர்ந்தது.”
-  - [ta_female student](samples/voices/ta_female_student_4.wav) · [teacher](samples/voices/ta_female_teacher_4.wav)
-  - [ta_male student](samples/voices/ta_male_student_4.wav) · [teacher](samples/voices/ta_male_teacher_4.wav)
+- “பி.எச்.பி திறந்த மூல நிரல் மொழியாகும்.” — [female student](samples/voices/ta_female_student_2.wav) · [male student](samples/voices/ta_male_student_2.wav) · [kayal student](samples/voices/maya_kayal_student_2.wav) · [siddhant student](samples/voices/maya_siddhant_student_2.wav) · [female teacher](samples/voices/ta_female_teacher_2.wav) · [male teacher](samples/voices/ta_male_teacher_2.wav) · [kayal teacher](samples/voices/maya_kayal_teacher_2.wav) · [siddhant teacher](samples/voices/maya_siddhant_teacher_2.wav)
+- “West , ஆகத்து 9, 1915 - நவம்பர் 2, 1998) ஓர் அமெரிக்க வான்நிலவியலாளர் ஆவார்.” — [female student](samples/voices/ta_female_student_3.wav) · [male student](samples/voices/ta_male_student_3.wav) · [female teacher](samples/voices/ta_female_teacher_3.wav) · [male teacher](samples/voices/ta_male_teacher_3.wav)
+- “1996-2003 ஆம் ஆண்டின் காலகட்டத்தில் 51 சதவீதம் உயர்ந்தது.” — [female student](samples/voices/ta_female_student_4.wav) · [male student](samples/voices/ta_male_student_4.wav) · [female teacher](samples/voices/ta_female_teacher_4.wav) · [male teacher](samples/voices/ta_male_teacher_4.wav)
 
 Playable embeds are on the [HF model card](https://huggingface.co/sivasub987/paradee-tamil-tts#-voice-samples).
 

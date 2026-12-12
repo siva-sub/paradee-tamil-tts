@@ -2407,6 +2407,50 @@ def export_mv4180() -> dict:
     return J(list_dir(out, "exported corrected 4-voice ONNX (download: modal volume get paradee-tamil-data outputs/paradee_v1.4mv180 ./out)"))
 
 
+
+
+@app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=1800, memory=16384)
+def synth_demo() -> dict:
+    # Clean demo sentences: no English/numbers; contain ழ ல ள ண ந all.
+    import importlib.util
+    import json as _json
+    import re as _re
+
+    import numpy as _np
+    import onnxruntime as _ort
+    import soundfile as _sf
+
+    sentences = {
+        "demo1": "அழகான தமிழ் மொழியின் வளத்தைக் கண்டு பலர் வியந்து மகிழ்ந்தனர்.",
+        "demo2": "பள்ளி மாணவர்கள் பழம் பகிர்ந்து அளவளாவினர்.",
+    }
+    spec09 = importlib.util.spec_from_file_location("g09", "/app/scripts/09_gen_teacher_kokoro_tamil.py")
+    g09 = importlib.util.module_from_spec(spec09); spec09.loader.exec_module(g09)
+    be = g09.make_g2p()
+    vocab = _json.loads((DATA / "rasa180" / "config180.json").read_text(encoding="utf-8"))["vocab"]
+    so = _ort.SessionOptions(); so.intra_op_num_threads = 4
+    sess = _ort.InferenceSession(str(DATA / "outputs" / "paradee_v1.4mv180" / "paradee_int8.onnx"),
+                                 so, providers=["CPUExecutionProvider"])
+    voices = {"ta_female": 0, "ta_male": 1, "maya_kayal": 2, "maya_siddhant": 3}
+    out_dir = DATA / "demo_samples"; out_dir.mkdir(parents=True, exist_ok=True)
+    results = {}
+    for skey, sent in sentences.items():
+        _raw = be.phonemize([sent.replace("%", " சதவீதம் ")], strip=True)[0]
+        ps = _re.sub(r"\s+", " ", _raw.replace("\n", " ").replace("(en)", " ").replace("(ta)", " ")).strip()
+        ids = [0] + [vocab[c] for c in ps if c in vocab] + [0]
+        print(skey, "ps:", ps, flush=True)
+        for vname, vi in voices.items():
+            wav = sess.run(None, {"input_ids": _np.array([ids], dtype=_np.int64),
+                                  "speed": _np.ones(1, _np.float32),
+                                  "voice": _np.array([vi], _np.int64)})[0][0]
+            f = out_dir / f"{vname}_{skey}.wav"
+            _sf.write(str(f), wav, 24000, subtype="PCM_16")
+            results[str(f)] = round(len(wav) / 24000, 2)
+            print(f, results[str(f)], "s", flush=True)
+    commit_vol()
+    return J({"sentences": sentences, "files": results})
+
+
 # ---------------------------------------------------------------- corpus
 @app.function(image=image, volumes={"/data": data_vol}, env=ENV, timeout=3600)
 def build_prompts(n: int = 25000) -> dict:
@@ -2892,6 +2936,8 @@ def main(stage: str = "smoke", voice: str = "ta_female", limit: int = 0,
         print(train_vhead_gan_mv4180.remote(steps=steps, bs=bs or 8))
     elif stage == "export_mv4180":
         print(export_mv4180.remote())
+    elif stage == "synth_demo":
+        print(synth_demo.remote())
     elif stage == "build_prompts":
         print(build_prompts.remote(n=n))
     elif stage == "gen_teacher":
