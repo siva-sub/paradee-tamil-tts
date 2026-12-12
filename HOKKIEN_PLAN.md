@@ -199,15 +199,18 @@ label training audio and as the student's runtime G2P:
    tones 1,2,3,4,5,7,8 → assign gap ids in the 178-slot vocab
    programmatically (enumerate holes; anticipate ≤10 extra tokens:
    7 tones + apical/nasalized units if not decomposable).
-3. **Tone sandhi.**decision fork, resolved by POC measurement (G1 below):
-   feed the student **surface (post-sandhi) tones** computed by rule from
-   citation POJ, *or* citation tones and let the contextual predictor learn
-   sandhi. Standard Min sandhi: non-final syllables change tone
-   (e.g. 51→33-type circles vary by variety); SG Hokkien additionally merges
-   some checked tones. Measure empirical F0 contours on teacher-generated
-   corpus syllables in phrase-final vs non-final position to derive SG rules;
-   only then choose. (Feeding surface tones that are *wrong* is worse than
-   citation tones — measure first.)
+3. **Tone sandhi — DECIDED (G1 POC, 2026-12-12): citation tones as tokens,
+   predictor learns sandhi from context.** G0 results: cloned-ref voice
+   CER 0.37 raw / 0.30 excl. one 4-char outlier (card: 0.31); design voices
+   also intelligible (CER 0.11–0.22). G1 measurement (tone set 詩死四時是
+   + checked 薛蝕, alone vs before 好, autocorr F0): tones 1/5/8 show the
+   expected non-final down-shifts; 2/3/7 single-token contours are too
+   noisy (octave errors) to fit rules reliably. Decision follows the
+   Kokoro-zh precedent (citation tone digits in, conditioned F0 out):
+   hand-written surface-tone rules fitted to noisy measurements would be
+   worse than learned ones. The §6 gate includes tone minimal pairs **in
+   non-final carrier position** to verify sandhi is actually learned;
+   revisit surface labels only if that gate fails.
 4. **Runtime input for end users:** POJ/Tâi-lô text (tone-marked) → this G2P.
    Hanzi input at runtime would need the same lexicon stack — ship POJ first,
    Hanzi→POJ as the documented front-end where lexicon coverage allows.
@@ -215,6 +218,16 @@ label training audio and as the student's runtime G2P:
 Coverage gate: lexicon must cover ≥98% of characters in the generated corpus
 texts; uncovered chars are logged and either added manually or the sentence
 is dropped from training (never silently aliased — the merger lesson).
+
+**G2 status (2026-12-13): done.** Lexicon built from MoE Minnan dictionary
+(g0v/moedict-data-twblg: 16,502 words / 4,316 chars after OpenCC s2t
+aliases + SG exceptions; heteronym preference 白 > unmarked > 俗 > 替 > 文).
+G2P module: `scripts/hokkien_g2p.py` (Hanzi→POJ longest-match → IPA +
+citation-tone digit tokens; SG ing→eng shift; strict unknown-char failure).
+Audit: eval-25 coverage **25/25**, tone quintuple (si1/2/3/5/7) + checked
+pair (sih4/sih8) all distinct. Vocab additions (14 gap-id tokens: tones
+1/2/3/4/5/7/8, ã ẽ ĩ ũ, ɿ, ʑ, ɡ) in `configs/hokkien_vocab_additions.json`.
+Note: Moedict Tai-lo macron = tone 7 (not 1); vertical-line mark = tone 8.
 
 ## 4. Corpus plan
 
