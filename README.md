@@ -7,6 +7,7 @@ half-wise distillation, plus an optional transfer to Maya 2's voice.
 - **[PLAN_KOKORO_TAMIL.md](PLAN_KOKORO_TAMIL.md)** — **the primary TTS plan** (read this first).
 - **[PLAN.md](PLAN.md)** — the earlier Maya-2-first plan; keep for renderer research (iSTFTNet vs Vocos vs harmonic head), the Tamil quality checklist and the listening-test protocol.
 - **[STT_PLAN.md](STT_PLAN.md)** — the companion **space-efficient Tamil speech-to-text** plan (X-ASR / Kili / Scicom / MERaLiON-3 / Shruti recipes).
+- **[HOKKIEN_PLAN.md](HOKKIEN_PLAN.md)** — Singapore Hokkien port: MERaLiON-OmniVoice teacher analysis, native voices, Hanzi→POJ→IPA+tone G2P/sandhi design, kikiri→Paradee route with gates (builds on [QWEN_TO_KOKORO.md](QWEN_TO_KOKORO.md)).
 - **[configs/tamil_kokoro.yaml](configs/tamil_kokoro.yaml)**, **[configs/tamil.yaml](configs/tamil.yaml)**, **[configs/stt.yaml](configs/stt.yaml)** — every knob in one place.
 - **[scripts/](scripts/)** — runnable scaffolding: prompt corpus, two teacher-generation paths, eval, blind listening test, renderer "buzz" probe, Tamil ASR scoring.
 - **[modal_app.py](modal_app.py)** · **[configs/modal.yaml](configs/modal.yaml)** · **[modal_support/patch_paradee.py](modal_support/patch_paradee.py)** — the whole Track A pipeline on Modal (volume `paradee-tamil-data`, 12 resumable stages).
