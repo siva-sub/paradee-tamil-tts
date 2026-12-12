@@ -72,14 +72,19 @@ timeout just means re-running the same stage. Details:
 
 ## 🔊 Voice samples
 
-Held-out sentences in both student voices, with teacher references:
+Held-out sentences in all four student voices (current corrected release),
+with teacher references:
 
 - Sentence 1 “மிகச் சிரமமான சாகசக் காட்சிகளில்கூட துணை நடிகர்களைப் பயன்படுத்தாமல் சொந்தமாகவே நடித்தார்.”
   - [ta_female student](samples/voices/ta_female_student.wav) · [teacher](samples/voices/ta_female_teacher.wav)
   - [ta_male student](samples/voices/ta_male_student.wav) · [teacher](samples/voices/ta_male_teacher.wav)
+  - [maya_kayal student](samples/voices/maya_kayal_student.wav) · [teacher](samples/voices/maya_kayal_teacher.wav)
+  - [maya_siddhant student](samples/voices/maya_siddhant_student.wav) · [teacher](samples/voices/maya_siddhant_teacher.wav)
 - Sentence 2 “பி.எச்.பி திறந்த மூல நிரல் மொழியாகும்.”
   - [ta_female student](samples/voices/ta_female_student_2.wav) · [teacher](samples/voices/ta_female_teacher_2.wav)
   - [ta_male student](samples/voices/ta_male_student_2.wav) · [teacher](samples/voices/ta_male_teacher_2.wav)
+  - [maya_kayal student](samples/voices/maya_kayal_student_2.wav) · [teacher](samples/voices/maya_kayal_teacher_2.wav)
+  - [maya_siddhant student](samples/voices/maya_siddhant_student_2.wav) · [teacher](samples/voices/maya_siddhant_teacher_2.wav)
 - Sentence 3 “West , ஆகத்து 9, 1915 - நவம்பர் 2, 1998) ஓர் அமெரிக்க வான்நிலவியலாளர் ஆவார்.”
   - [ta_female student](samples/voices/ta_female_student_3.wav) · [teacher](samples/voices/ta_female_teacher_3.wav)
   - [ta_male student](samples/voices/ta_male_student_3.wav) · [teacher](samples/voices/ta_male_teacher_3.wav)
@@ -101,6 +106,8 @@ Playable embeds are on the [HF model card](https://huggingface.co/sivasub987/par
   [NOTICE](https://github.com/siva-sub/paradee-tamil-tts/blob/main/NOTICE) with thanks to every upstream project.
 
 Full resumable training checkpoints with optimizer state (**542 MB**, 16 `.pt` files) are on Hugging Face under [`checkpoints_full/`](https://huggingface.co/sivasub987/paradee-tamil-tts/tree/main/checkpoints_full) — drop them into `training/checkpoints/<stage>/last.pt` to resume any stage.
+
+**Four-voice release (v3, corrected):** `paradee_tamil_mv4_int8.onnx` on HF — Maya 2 voices (`maya_kayal` 2, `maya_siddhant` 3) via real Kokoro teachers fine-tuned on Maya audio (kikiri StyleTTS2), plus the ள/ல merger fix (distinct `ɭ=26`/`ʉ=27` gap-id tokens, corrected IPA everywhere, minimal-pair gate). Replaces the withdrawn pseudo-label MV4. Full checkpoints in `checkpoints_full_mv180/` + `checkpoints_full_mv4/`.
 
 **Multi-voice release (v2):** `paradee_tamil_mv_int8.onnx` on HF adds `ta_male` second voice (Paradee 1.2-style style tables, `voice` input 0=female/1=male, same 8.49 MB) with clean + full checkpoints under `checkpoints_full_mv/`. Maya 2 voices (Kayal + male) are the planned next rows (generation POC validated on Modal; see `samples/maya_poc/`).
 
