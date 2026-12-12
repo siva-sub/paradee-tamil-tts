@@ -143,3 +143,5 @@ periodicity 0.77 vs 0.74, HNR 2.06 vs 1.84 dB. Analysis and adaptation map:
   url    = {https://huggingface.co/sivasub987/paradee-tamil-tts}
 }
 ```
+
+Parameters (exact): text side 4,231,924 (bert 846,080; bert_encoder 49,344; predictor 2,162,740; text_encoder 812,160; asr_proj 361,472; style 128) + decoder 3,652,670 (encode 751,944; decode 1,877,738; head 990,018; asr_res 32,896; style 64) = 7,884,594.
